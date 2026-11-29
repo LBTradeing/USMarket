@@ -110,16 +110,16 @@ def clear_il_portfolio_cache() -> None:
 def compute_il_portfolio_analytics() -> Dict[str, Any]:
     """
     מנוע החישוב המרכזי של התיק הישראלי:
-    - מחשב שווי נוכחי, עלות ממוצעת, רווח/הפסד, שינוי יומי ומגמת 10 ימים לכל קרן פעילה.
+    - מחשב שווי נוכחי, עלות ממוצעת, הון מושקע, רווח כולל (כללי) ורווח פעיל, שינוי יומי ומגמת 21 ימי מסחר.
+    - מחשב טווחי זמן מתגלגלים כולל שבועי לפי 5 ימי מסחר אחרונים.
     - משחזר שווי היסטורי ("מכונת זמן") כולל 7 הקרנות ההיסטוריות שנמכרו בעבר.
-    - מחשב תשואות תקופתיות, שנתיות וחודשיות (נומינלי מול ריאלי לפי מדד הלמ"ס).
-    - מפיק נתוני פילוח לגרפים מתוך המטא-דאטה של הקרנות.
+    - מחשב תשואות שנתיות וחודשיות (נומינלי מול ריאלי לפי מדד הלמ"ס).
     """
     funds_rows, tx_rows, price_rows, cpi_rows = load_il_raw_tables()
 
     funds_map: Dict[str, Dict[str, Any]] = {str(f["fund_id"]): f for f in funds_rows}
 
-    # בניית מפת אינפלציה חודשית אמיתית (YYYY-MM -> שיעור שינוי עשרוני, למשל 0.003 עבור 0.3%)
+    # בניית מפת אינפלציה חודשית אמיתית (YYYY-MM -> שיעור שינוי עשרוני)
     cpi_monthly_rate: Dict[str, float] = {}
     for c in cpi_rows:
         m_key = str(c.get("cpi_month") or "").strip()
@@ -131,17 +131,21 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         sorted_cpi_keys = sorted(cpi_monthly_rate.keys())
         recent_12 = [cpi_monthly_rate[k] for k in sorted_cpi_keys[-12:]]
         default_monthly_infl = sum(recent_12) / len(recent_12)
+        cpi_12m_factor = 1.0
+        for r in recent_12:
+            cpi_12m_factor *= (1.0 + r)
+        latest_cpi_annual_pct = (cpi_12m_factor - 1.0) * 100.0
     else:
         default_monthly_infl = ((1.0 + FALLBACK_ANNUAL_INFLATION) ** (1.0 / 12.0)) - 1.0
+        latest_cpi_annual_pct = FALLBACK_ANNUAL_INFLATION * 100.0
 
     def _get_month_infl_rate(y: int, m: int, is_current_in_progress: bool = False) -> float:
         key = f"{y:04d}-{m:02d}"
         if key in cpi_monthly_rate:
             return cpi_monthly_rate[key]
-        # עבור החודש השוטף שעדיין לא פורסם לו מדד רשמי, משתמשים בממוצע 12 חודשים אחרונים
         return default_monthly_infl if not is_current_in_progress else (default_monthly_infl * 0.5)
 
-    # 1. ארגון היסטוריית שערים לפי קרן (ממוין כרונולוגית עולה לחיפוש בינארי מהיר)
+    # 1. ארגון היסטוריית שערים לפי קרן (ממוין כרונולוגית עולה)
     prices_by_fund: Dict[str, List[Tuple[str, float, float]]] = {}
     for p in price_rows:
         fid = str(p["fund_id"])
@@ -170,6 +174,9 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
     }
 
     totals = {
+        "buys_all": 0.0,
+        "sells_all": 0.0,
+        "net_invested_all": 0.0,
         "trading_fees": 0.0,
         "mgmt_fees": 0.0,
         "interest": 0.0,
@@ -250,6 +257,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
                     fund_state[fid]["qty"] += qty
                     fund_state[fid]["cost_nis"] += abs_amt
                     fund_state[fid]["txs"].append((tx_date_str, qty, abs_amt, exec_ag / 100.0))
+                totals["buys_all"] += abs_amt
                 annual_raw[y]["net_flow"] += abs_amt
                 monthly_raw[y][m]["net_flow"] += abs_amt
             elif act == "SELL":
@@ -259,9 +267,11 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
                         fund_state[fid]["qty"] = max(0.0, fund_state[fid]["qty"] - qty)
                         fund_state[fid]["cost_nis"] = max(0.0, fund_state[fid]["cost_nis"] - (qty * avg_unit_cost))
                     fund_state[fid]["txs"].append((tx_date_str, -qty, -abs_amt, exec_ag / 100.0))
+                totals["sells_all"] += abs_amt
                 annual_raw[y]["net_flow"] -= abs_amt
                 monthly_raw[y][m]["net_flow"] -= abs_amt
 
+    totals["net_invested_all"] = totals["buys_all"] - totals["sells_all"]
     totals["net_mgmt_fees"] = abs(totals["mgmt_fees"] - totals["interest"])
 
     def _get_price_nis_at(fid: str, target_date_str: str) -> float:
@@ -294,21 +304,21 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
     current_month = today_dt.month
 
     # 3. ניתוח הקרנות הפעילות (החזקות נוכחיות)
-    intervals_days = {
-        "w": 7,
+    calendar_intervals = {
         "mStart": (today_dt - today_dt.replace(day=1)).days,
         "m": 30,
         "m3": 90,
         "m6": 180,
         "m9": 270,
         "ytd": (today_dt - date(current_year, 1, 1)).days,
-        "y1": 365,
     }
+    all_period_keys = ["w", "mStart", "m", "m3", "m6", "m9", "ytd"]
+    agg_periods: Dict[str, Dict[str, float]] = {k: {"curr": 0.0, "past": 0.0} for k in all_period_keys}
 
-    agg_periods: Dict[str, Dict[str, float]] = {k: {"curr": 0.0, "past": 0.0} for k in intervals_days}
     agg_daily_nis = 0.0
     total_value_current = 0.0
     total_cost_active = 0.0
+    latest_price_date_iso = ""
 
     fund_analysis: List[Dict[str, Any]] = []
 
@@ -325,6 +335,8 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         cur_p_ag = ag_arr[-1] if ag_arr else (cur_p_nis * 100.0)
         last_date_fmt = ""
         if dates_arr:
+            if dates_arr[-1] > latest_price_date_iso:
+                latest_price_date_iso = dates_arr[-1]
             ld = date.fromisoformat(dates_arr[-1])
             last_date_fmt = ld.strftime("%d/%m/%Y")
 
@@ -335,6 +347,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         total_profit = cur_val - cost_nis
         total_yield = ((total_profit / cost_nis) * 100.0) if cost_nis > 0 else 0.0
 
+        # שינוי יומי מול השער הקודם בטבלה
         if len(nis_arr) >= 2:
             prev_p_nis = nis_arr[-2]
             daily_change_nis = (cur_p_nis - prev_p_nis) * qty
@@ -343,14 +356,35 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             daily_change_nis = 0.0
             daily_change_pct = 0.0
 
-        sparkline = ag_arr[-10:] if ag_arr else []
+        # קו מגמה של 21 ימי מסחר אחרונים
+        sparkline = ag_arr[-21:] if ag_arr else []
 
         agg_daily_nis += daily_change_nis
         total_value_current += cur_val
         total_cost_active += cost_nis
 
+        # שבועי: 5 ימי המסחר האחרונים (nis_arr[-6] מול nis_arr[-1])
         periods_dict: Dict[str, Optional[float]] = {}
-        for k, delta_days in intervals_days.items():
+        if len(nis_arr) >= 2 and cur_p_nis > 0:
+            p_5d_nis = nis_arr[-6] if len(nis_arr) >= 6 else nis_arr[0]
+            if p_5d_nis > 0:
+                periods_dict["wYield"] = ((cur_p_nis - p_5d_nis) / p_5d_nis) * 100.0
+                periods_dict["wProfit"] = (cur_p_nis - p_5d_nis) * qty
+                agg_periods["w"]["curr"] += cur_val
+                agg_periods["w"]["past"] += qty * p_5d_nis
+            else:
+                periods_dict["wYield"] = None
+                periods_dict["wProfit"] = None
+                agg_periods["w"]["curr"] += cur_val
+                agg_periods["w"]["past"] += cost_nis
+        else:
+            periods_dict["wYield"] = None
+            periods_dict["wProfit"] = None
+            agg_periods["w"]["curr"] += cur_val
+            agg_periods["w"]["past"] += cost_nis
+
+        # שאר טווחי הזמן המתגלגלים
+        for k, delta_days in calendar_intervals.items():
             target_dt_str = (today_dt - timedelta(days=delta_days)).isoformat()
             p_past_nis = 0.0
             if dates_arr:
@@ -368,6 +402,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             agg_periods[k]["curr"] += cur_val
             agg_periods[k]["past"] += (qty * p_past_nis) if p_past_nis > 0 else cost_nis
 
+        # ביצועי הקרן לפי שנים קלנדריות
         years_dict: Dict[int, Dict[str, Optional[float]]] = {}
         for y in range(2020, current_year + 1):
             eoy_prev = f"{y - 1}-12-31"
@@ -436,6 +471,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
     # 4. חישוב שנתי וחודשי היסטורי מלא (כולל אינפלציה חודשית ושנתית אמיתית מהלמ"ס)
     annual_stats: Dict[int, Dict[str, float]] = {}
     monthly_stats: Dict[int, Dict[int, Dict[str, float]]] = {}
+    total_inflation_erosion = 0.0
 
     for y in range(2020, current_year + 1):
         monthly_stats[y] = {}
@@ -498,6 +534,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         yield_y = (profit_y / denom_y * 100.0) if denom_y > 0 else 0.0
         real_yield_y = (((1.0 + yield_y / 100.0) / (1.0 + year_infl_rate)) - 1.0) * 100.0
         erosion_y = max(0.0, denom_y) * year_infl_rate
+        total_inflation_erosion += erosion_y
         real_profit_y = profit_y - erosion_y
         net_mgmt_y = abs(raw_y["mgmt_fees"] - raw_y["interest"])
 
@@ -519,40 +556,35 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             "taxes": raw_y["taxes"],
         }
 
-    # 5. נתוני פילוח לגרפים מתוך המטא-דאטה של הקרנות
-    holdings_pie: Dict[str, float] = {}
-    geo_map: Dict[str, float] = {}
-    geo_usa_map: Dict[str, float] = {}
-    type_map: Dict[str, float] = {}
-    hedged_map: Dict[str, float] = {}
-
-    for f in fund_analysis:
-        val = f["cur_val"]
-        if val <= 0:
-            continue
-        holdings_pie[f["name"]] = val
-        geo = f["geography"] or "אחר"
-        geo_usa = 'ארה"ב' if geo == "גלובלי" else geo
-        ftype = f["fund_type"] or "קרן נאמנות / אחר"
-        hedged_lbl = (
-            'מנוטרל מט"ח'
-            if f["currency_hedged"] is True
-            else ('חשוף למט"ח' if f["currency_hedged"] is False else "לא מוגדר")
-        )
-
-        geo_map[geo] = geo_map.get(geo, 0.0) + val
-        geo_usa_map[geo_usa] = geo_usa_map.get(geo_usa, 0.0) + val
-        type_map[ftype] = type_map.get(ftype, 0.0) + val
-        hedged_map[hedged_lbl] = hedged_map.get(hedged_lbl, 0.0) + val
-
+    # רווח/הפסד פעיל (רק הקרנות הפעילות) מול רווח/הפסד כולל (כל התיק מאז 2020)
     total_profit_active = total_value_current - total_cost_active
     total_yield_active = (total_profit_active / total_cost_active * 100.0) if total_cost_active > 0 else 0.0
+
+    overall_profit_all = total_value_current - totals["net_invested_all"]
+    overall_yield_all = (
+        (overall_profit_all / totals["net_invested_all"] * 100.0)
+        if totals["net_invested_all"] > 0
+        else 0.0
+    )
+    overall_real_profit = overall_profit_all - total_inflation_erosion
+
+    display_as_of = (
+        date.fromisoformat(latest_price_date_iso).strftime("%d/%m/%Y")
+        if latest_price_date_iso
+        else today_dt.strftime("%d/%m/%Y")
+    )
 
     return {
         "total_value": total_value_current,
         "total_cost": total_cost_active,
         "total_profit": total_profit_active,
         "total_yield": total_yield_active,
+        "net_invested_all": totals["net_invested_all"],
+        "overall_profit_all": overall_profit_all,
+        "overall_yield_all": overall_yield_all,
+        "overall_real_profit": overall_real_profit,
+        "total_inflation_erosion": total_inflation_erosion,
+        "latest_cpi_annual_pct": latest_cpi_annual_pct,
         "agg_daily_nis": agg_daily_nis,
         "agg_daily_pct": agg_daily_pct,
         "timeframes_returns": timeframes_returns,
@@ -561,16 +593,9 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         "annual_stats": annual_stats,
         "monthly_stats": monthly_stats,
         "totals": totals,
-        "charts": {
-            "holdings_pie": holdings_pie,
-            "geo_map": geo_map,
-            "geo_usa_map": geo_usa_map,
-            "type_map": type_map,
-            "hedged_map": hedged_map,
-        },
         "all_funds": list(funds_map.values()),
         "has_live_cpi": has_live_cpi,
-        "as_of_date": today_str,
+        "as_of_date": display_as_of,
     }
 
 
