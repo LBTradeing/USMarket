@@ -33,7 +33,7 @@ st.markdown(
         padding-right: 0.55rem !important;
     }
 
-    /* עיצוב תתי-הקטגוריות תחת יומן מסחר */
+    /* עיצוב תתי-הקטגוריות תחת יומן מסחר ותיק ישראל */
     .journal-sub-anchor + div[data-testid="stVerticalBlock"] {
         gap: 0.2rem !important;
         padding-right: 12px !important;
@@ -71,12 +71,13 @@ st.markdown(
 )
 
 
-# === [SEC-02: UNIFORM RIGHT-SIDE NAVIGATION (HEBREW ONLY + JOURNAL SUB-MENU)] ===
+# === [SEC-02: UNIFORM RIGHT-SIDE NAVIGATION (HEBREW ONLY + SUB-MENUS)] ===
 pages = [
     st.Page("views/market_status.py", title="מצב השוק", default=True),
     st.Page("views/screener.py", title="מעקב ואנליטיקה"),
     st.Page("views/deep_dive.py", title="ניתוח עומק"),
     st.Page("views/journal.py", title="יומן מסחר"),
+    st.Page("views/il_portfolio.py", title="תיק ישראל"),
 ]
 
 pg = st.navigation(pages)
@@ -84,6 +85,8 @@ pg = st.navigation(pages)
 prev_page = st.session_state.get("_last_main_page")
 if pg.title == "יומן מסחר" and prev_page != "יומן מסחר":
     st.session_state["active_page"] = "יומן מסחר - עמוד הבית"
+if pg.title == "תיק ישראל" and prev_page != "תיק ישראל":
+    st.session_state["ilp_subpage"] = "overview"
 st.session_state["_last_main_page"] = pg.title
 
 if pg.title == "יומן מסחר":
@@ -104,6 +107,28 @@ if pg.title == "יומן מסחר":
                     use_container_width=True,
                 ):
                     st.session_state["active_page"] = key_val
+                    st.rerun()
+
+if pg.title == "תיק ישראל":
+    with st.sidebar:
+        st.markdown('<div class="journal-sub-anchor"></div>', unsafe_allow_html=True)
+        with st.container():
+            il_sub_items = [
+                ("מבט כללי", "overview"),
+                ("תשואות תיק", "returns"),
+                ("ניתוח החזקות", "holdings"),
+                ("ניתוח ויזואלי", "visuals"),
+            ]
+            current_il_sub = st.session_state.get("ilp_subpage", "overview")
+            for label, key_val in il_sub_items:
+                is_curr = current_il_sub == key_val
+                if st.button(
+                    label,
+                    key=f"ilp_sub_{key_val}",
+                    type="primary" if is_curr else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["ilp_subpage"] = key_val
                     st.rerun()
 
 pg.run()
