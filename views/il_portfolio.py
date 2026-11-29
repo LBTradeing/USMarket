@@ -1185,3 +1185,5 @@ def render_il_portfolio(subpage: Optional[str] = None) -> None:
         _render_holdings_analysis_page(data)
     else:
         _render_visuals_placeholder()
+
+render_il_portfolio()
