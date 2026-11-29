@@ -31,7 +31,7 @@ HEBREW_MONTHS = {
 SUBPAGES = [
     ("overview", "מבט כללי"),
     ("returns", "תשואות תיק"),
-    ("holdings", "ניתוח החזקות"),
+    ("holdings", "ניתוח אחזקות"),
     ("visuals", "ניתוח ויזואלי"),
 ]
 
