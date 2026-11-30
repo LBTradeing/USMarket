@@ -267,10 +267,13 @@ Companies to process:
 {companies_block}
 """
 
+    models_to_try = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+
     for attempt in range(1, 4):
+        model_name = models_to_try[min(attempt - 1, len(models_to_try) - 1)]
         try:
             response = ai_client.models.generate_content(
-                model="gemini-3.5-flash-lite",
+                model=model_name,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -282,7 +285,7 @@ Companies to process:
             return parsed.items
         except Exception as e:
             wait_sec = 20 * attempt
-            print(f"[WARN] Gemini batch attempt {attempt}/3 failed: {e}. Waiting {wait_sec}s...")
+            print(f"[WARN] Gemini batch attempt {attempt}/3 ({model_name}) failed: {e}. Waiting {wait_sec}s...")
             if attempt == 3:
                 raise
             time.sleep(wait_sec)
