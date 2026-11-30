@@ -676,7 +676,8 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
     else:
         rsi_str, rsi_color, rsi_sub = "--", "#94A3B8", "אין נתון"
 
-    macd_raw = str(live_ind.get("macd_status") or "--")
+    live_ok = _safe_float(live_ind.get("cci_value")) is not None
+    macd_raw = str((live_ind.get("macd_status") if live_ok else None) or row.get("macd_status") or "--")
     if "(" in macd_raw:
         macd_main = macd_raw.split("(")[0].strip()
         macd_sub = macd_raw.split("(")[1].replace(")", "").strip()
@@ -685,7 +686,9 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
     macd_color = "#10B981" if ("שורי" in macd_main or "שורית" in macd_main) else ("#EF4444" if "דובי" in macd_main else "#38BDF8")
 
     cci_v = _safe_float(live_ind.get("cci_value"))
-    cci_raw = str(live_ind.get("cci_status") or "")
+    if cci_v is None:
+        cci_v = _safe_float(row.get("cci_value"))
+    cci_raw = str((live_ind.get("cci_status") if live_ok else None) or row.get("cci_status") or "")
     cci_sub = cci_raw.split("(")[0].strip() if cci_raw else "CCI (20)"
     if cci_v is not None:
         cci_str = f"{cci_v:.1f}"
@@ -712,8 +715,17 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
     atr_sq = _safe_float(row.get("atr_squeeze_pct"))
     atr_pct = _safe_float(row.get("atr_pct"))
     atr_str = f"${atr14:,.2f}" if atr14 is not None else "--"
-    sq_str = f"{atr_sq:.0f}%" if atr_sq is not None else "--"
-    atr_sub = f"תנודתיות יומית {atr_pct:.2f}%" if atr_pct is not None else "מדד תנודתיות יומי"
+    atr_pct_html = f'<span style="font-size:0.95rem; font-weight:700; color:#94A3B8; margin-right:6px;">({atr_pct:.2f}%)</span>' if atr_pct is not None else ""
+    if atr_sq is not None:
+        if atr_sq >= 50:
+            sq_color, sq_note = "#10B981", "קפיץ דרוך — פוטנציאל פריצה"
+        elif atr_sq >= 25:
+            sq_color, sq_note = "#F59E0B", "התכנסות מתונה"
+        else:
+            sq_color, sq_note = "#94A3B8", "תנודתיות פתוחה (ללא דחיסה)"
+        sq_bottom_html = f'<span style="color:{sq_color}; font-weight:700;">Squeeze {atr_sq:.0f}%</span> • {sq_note}'
+    else:
+        sq_bottom_html = "Squeeze -- • אין מספיק היסטוריה"
 
     _html(
         f"""
@@ -744,9 +756,9 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
                     <div class="dd-tsub">{html.escape(rv_sub)}</div>
                 </div>
                 <div class="dd-tile">
-                    <div class="dd-tlbl">ATR(14) • Squeeze</div>
-                    <div class="dd-tval" style="color:#F8FAFC;">{atr_str} <span style="color:#64748B;">•</span> <span style="color:#F59E0B;">{sq_str}</span></div>
-                    <div class="dd-tsub">{html.escape(atr_sub)}</div>
+                    <div class="dd-tlbl">טווח תנועה יומי (ATR 14)</div>
+                    <div class="dd-tval" style="color:#F8FAFC;">{atr_str}{atr_pct_html}</div>
+                    <div class="dd-tsub">{sq_bottom_html}</div>
                 </div>
             </div>
         </div>
