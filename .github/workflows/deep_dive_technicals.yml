@@ -29,6 +29,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pandas-ta>=0.4.67b0"
 
       - name: Run Deep Dive Technicals pipeline
         env:
