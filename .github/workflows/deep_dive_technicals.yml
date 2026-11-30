@@ -1,0 +1,38 @@
+name: Deep Dive Technicals
+
+on:
+  schedule:
+    # 00:15 UTC = 02:15 Israel Winter (IST) / 03:15 Israel Summer (IDT), Tue-Sat
+    - cron: '15 0 * * 2-6'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Number of stocks to sync (0 = all active stocks)'
+        required: false
+        default: '0'
+        type: string
+
+jobs:
+  technicals-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Deep Dive Technicals pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          EOD_LIMIT: ${{ github.event.inputs.limit || '0' }}
+        run: python fetch_eod.py
