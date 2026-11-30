@@ -496,7 +496,7 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
                 f"Ticker: {clean_sym} | Name: {company_name} | Sector: {sector} | Industry: {industry}\n"
                 f"Return standardized English `sub_industry` (2-4 words) and crisp Hebrew `short_summary`."
             )
-            for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            for model_name in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
                 try:
                     ai_resp = ai_client.models.generate_content(
                         model=model_name,
