@@ -72,7 +72,7 @@ def render_top_controls(all_symbols: list[str]) -> tuple[bool, int]:
             if st.button("הוסף וסנכרן טיקר זה", type="primary", use_container_width=True):
                 if new_ticker_input.strip():
                     with st.spinner(f"מבצע סנכרון מלא עבור {new_ticker_input.upper()}..."):
-                        ok, msg = sync_single_new_stock(new_ticker_input)
+                        ok, _status, msg = sync_single_new_stock(new_ticker_input)
                         if ok:
                             st.success(msg)
                             st.rerun()
