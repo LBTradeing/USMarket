@@ -260,7 +260,12 @@ def compute_live_entry_indicators(symbol: str) -> dict:
         if df is None or df.empty:
             return out
         if isinstance(df.columns, pd.MultiIndex):
-            df = df[yf_sym].copy()
+            if yf_sym in df.columns.get_level_values(0):
+                df = df.xs(yf_sym, axis=1, level=0).copy()
+            elif yf_sym in df.columns.get_level_values(-1):
+                df = df.xs(yf_sym, axis=1, level=-1).copy()
+            else:
+                df.columns = df.columns.get_level_values(0)
         df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
         if len(df) < 35:
             return out
