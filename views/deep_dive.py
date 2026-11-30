@@ -715,17 +715,19 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
     atr_sq = _safe_float(row.get("atr_squeeze_pct"))
     atr_pct = _safe_float(row.get("atr_pct"))
     atr_str = f"${atr14:,.2f}" if atr14 is not None else "--"
-    atr_pct_html = f'<span style="font-size:0.95rem; font-weight:700; color:#94A3B8; margin-right:6px;">({atr_pct:.2f}%)</span>' if atr_pct is not None else ""
+    atr_pct_str = f"{atr_pct:.2f}%" if atr_pct is not None else "--"
+    atr_main_html = f'{atr_str} <span style="color:#64748B;">|</span> {atr_pct_str}'
+
     if atr_sq is not None:
         if atr_sq >= 50:
             sq_color, sq_note = "#10B981", "קפיץ דרוך — פוטנציאל פריצה"
         elif atr_sq >= 25:
             sq_color, sq_note = "#F59E0B", "התכנסות מתונה"
         else:
-            sq_color, sq_note = "#94A3B8", "תנודתיות פתוחה (ללא דחיסה)"
-        sq_bottom_html = f'<span style="color:{sq_color}; font-weight:700;">Squeeze {atr_sq:.0f}%</span> • {sq_note}'
+            sq_color, sq_note = "#94A3B8", "תנודתיות פתוחה"
+        sq_bottom_html = f'ATR Squeeze <span style="color:{sq_color}; font-weight:700;">{atr_sq:.0f}%</span> • {sq_note}'
     else:
-        sq_bottom_html = "Squeeze -- • אין מספיק היסטוריה"
+        sq_bottom_html = "ATR Squeeze --"
 
     _html(
         f"""
@@ -757,14 +759,13 @@ def render_indicators_snapshot(row: pd.Series, live_ind: dict) -> None:
                 </div>
                 <div class="dd-tile">
                     <div class="dd-tlbl">טווח תנועה יומי (ATR 14)</div>
-                    <div class="dd-tval" style="color:#F8FAFC;">{atr_str}{atr_pct_html}</div>
+                    <div class="dd-tval" style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">{atr_main_html}</div>
                     <div class="dd-tsub">{sq_bottom_html}</div>
                 </div>
             </div>
         </div>
         """
     )
-
 
 # === [SEC-07: PRE-TRADE R:R PLANNER & TECHNICAL SETUP TAGS (2-COLUMN ROW)] ===
 def render_planner_and_tags(row: pd.Series, plan: dict, edit_mode: bool) -> dict:
