@@ -390,7 +390,7 @@ def analyze_candles_with_gemini(symbol: str, custom_candle_notes: str = "") -> t
     )
 
     try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}"
         resp = requests.post(
             url,
             json={"contents": [{"parts": [{"text": prompt}]}]},
