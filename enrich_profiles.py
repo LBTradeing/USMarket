@@ -267,7 +267,7 @@ Companies to process:
 {companies_block}
 """
 
-    models_to_try = ("gemini-2.5-flash", "gemini-2.5-flash-lite")
+    models_to_try = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
     for attempt in range(1, 4):
         model_name = models_to_try[min(attempt - 1, len(models_to_try) - 1)]
