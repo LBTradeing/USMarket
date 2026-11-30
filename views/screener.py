@@ -31,9 +31,192 @@ def _reset_all_filters() -> None:
         st.session_state[f"flt_dir_ma_{p}"] = "מעל ▲"
 
 
-# === [SEC-02: TOP CONTROL BAR (LIVE MODE & NEW STOCKS SYNC)] ===
-def render_top_controls(all_symbols: list[str]) -> tuple[bool, int]:
-    c_live, c_freq, c_btn_now, c_new_box = st.columns([1.4, 1.3, 1.3, 2.2])
+# === [SEC-01B: QUARTER-SHARE (0.25 STEP) TRADE CALCULATOR MODAL] ===
+def _calc_quarter_share_plan(
+    risk_budget: float,
+    entry_price: float,
+    stop_loss: float,
+    take_profit: float,
+) -> dict:
+    """Calculates share size rounded strictly to 0.25 increments (e.g. 3.25, 3.50)."""
+    risk_per_share = entry_price - stop_loss
+    reward_per_share = take_profit - entry_price
+    if risk_budget <= 0 or entry_price <= 0 or stop_loss <= 0 or risk_per_share <= 0:
+        return {"valid": False}
+
+    raw_shares = risk_budget / risk_per_share
+    shares_025 = max(0.25, round(raw_shares * 4.0) / 4.0)
+    actual_risk_usd = shares_025 * risk_per_share
+    pos_usd = shares_025 * entry_price
+    sl_pct = ((stop_loss - entry_price) / entry_price) * 100.0
+
+    has_tp = take_profit > entry_price and reward_per_share > 0
+    actual_reward_usd = (shares_025 * reward_per_share) if has_tp else None
+    rr_ratio = (reward_per_share / risk_per_share) if has_tp else None
+    tp_pct = (((take_profit - entry_price) / entry_price) * 100.0) if has_tp else None
+
+    return {
+        "valid": True,
+        "shares": shares_025,
+        "raw_shares": raw_shares,
+        "risk_per_share": risk_per_share,
+        "reward_per_share": reward_per_share if has_tp else 0.0,
+        "actual_risk_usd": actual_risk_usd,
+        "actual_reward_usd": actual_reward_usd,
+        "pos_usd": pos_usd,
+        "rr_ratio": rr_ratio,
+        "sl_pct": sl_pct,
+        "tp_pct": tp_pct,
+        "has_tp": has_tp,
+    }
+
+
+@st.dialog("חישוב עסקה — כמות מניות בקפיצות 0.25", width="large")
+def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
+    st.markdown(
+        "<div style='color:#94A3B8; font-size:0.86rem; margin-bottom:10px; direction:rtl;'>"
+        "הזן שער כניסה, Stop Loss, Take Profit ותקציב סיכון. הכמות מחושבת ומעוגלת אוטומטית למדרגות של "
+        "<strong style='color:#38BDF8; direction:ltr; unicode-bidi:isolate;'>0.25</strong> "
+        "(לדוגמה <span style='direction:ltr; unicode-bidi:isolate;'>3.25</span>, "
+        "<span style='direction:ltr; unicode-bidi:isolate;'>3.50</span>, "
+        "<span style='direction:ltr; unicode-bidi:isolate;'>3.75</span>)."
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    symbols_list = ["הזנה ידנית"] + (
+        sorted(df_market["symbol"].dropna().astype(str).unique().tolist())
+        if not df_market.empty and "symbol" in df_market.columns
+        else []
+    )
+    sel_sym = st.selectbox(
+        "בחר מניה מרשימת המעקב (אופציונלי — למילוי מחיר נוכחי) או הזן ידנית",
+        options=symbols_list,
+        index=0,
+        key="sc_dlg_calc_sym",
+    )
+
+    if sel_sym != "הזנה ידנית" and st.session_state.get("sc_dlg_last_sym") != sel_sym:
+        st.session_state["sc_dlg_last_sym"] = sel_sym
+        match_rows = df_market[df_market["symbol"] == sel_sym]
+        if not match_rows.empty:
+            r0 = match_rows.iloc[0]
+            p_val = r0.get("display_price")
+            atr_val = r0.get("atr_14")
+            if pd.notna(p_val) and float(p_val) > 0:
+                ep_def = round(float(p_val), 2)
+                step_atr = (
+                    round(float(atr_val) * 4.0) / 4.0
+                    if (pd.notna(atr_val) and float(atr_val) > 0)
+                    else round(ep_def * 0.03, 2)
+                )
+                step_atr = max(0.25, step_atr)
+                st.session_state["sc_dlg_ep"] = ep_def
+                st.session_state["sc_dlg_sl"] = round(max(0.01, ep_def - step_atr), 2)
+                st.session_state["sc_dlg_tp"] = round(ep_def + (3.0 * step_atr), 2)
+    elif sel_sym == "הזנה ידנית" and st.session_state.get("sc_dlg_last_sym") != "הזנה ידנית":
+        st.session_state["sc_dlg_last_sym"] = "הזנה ידנית"
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        ep_in = st.number_input(
+            "שער כניסה ($)",
+            min_value=0.01,
+            value=float(st.session_state.get("sc_dlg_ep", 100.0)),
+            step=0.25,
+            format="%.2f",
+            key="sc_dlg_ep",
+        )
+    with c2:
+        sl_in = st.number_input(
+            "Stop Loss ($)",
+            min_value=0.01,
+            value=float(st.session_state.get("sc_dlg_sl", 96.75)),
+            step=0.25,
+            format="%.2f",
+            key="sc_dlg_sl",
+        )
+    with c3:
+        tp_in = st.number_input(
+            "Take Profit ($)",
+            min_value=0.01,
+            value=float(st.session_state.get("sc_dlg_tp", 109.75)),
+            step=0.25,
+            format="%.2f",
+            key="sc_dlg_tp",
+        )
+    with c4:
+        risk_in = st.number_input(
+            "תקציב סיכון ($)",
+            min_value=1.0,
+            value=float(st.session_state.get("sc_dlg_risk", 250.0)),
+            step=25.0,
+            format="%.2f",
+            key="sc_dlg_risk",
+        )
+
+    res = _calc_quarter_share_plan(risk_in, ep_in, sl_in, tp_in)
+
+    if not res["valid"]:
+        st.warning("ודא ששער הכניסה גבוה מ-Stop Loss ושהערכים גדולים מ-0.")
+        return
+
+    rr_str = f"1 : {res['rr_ratio']:.2f}" if res["has_tp"] else "--"
+    rr_color = (
+        "#10B981"
+        if (res["rr_ratio"] or 0) >= 2.8
+        else ("#F59E0B" if (res["rr_ratio"] or 0) >= 2.0 else "#EF4444")
+    )
+    tp_block = (
+        f"+${res['actual_reward_usd']:,.2f} ({res['tp_pct']:+.2f}%)"
+        if res["has_tp"]
+        else "הזן TP מעל הכניסה"
+    )
+
+    st.markdown(
+        f"""
+        <div style="background:#0D111A; border:1px solid #1E293B; border-radius:14px; padding:16px 18px; margin-top:10px; direction:rtl;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; border-bottom:1px solid #1E2638; padding-bottom:12px; margin-bottom:12px;">
+                <div>
+                    <div style="font-size:0.82rem; color:#94A3B8; font-weight:600;">כמות מניות מומלצת לרכישה (מדרגות 0.25)</div>
+                    <div style="font-size:2.0rem; font-weight:900; color:#38BDF8; line-height:1.15; margin-top:2px; direction:ltr; text-align:right; unicode-bidi:isolate;">
+                        {res["shares"]:.2f} <span style="font-size:1.0rem; font-weight:700; color:#CBD5E1;">מניות</span>
+                    </div>
+                    <div style="font-size:0.76rem; color:#64748B; margin-top:2px;">
+                        חישוב מדויק לפני עיגול: <span style="direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</span> מניות
+                    </div>
+                </div>
+                <div style="text-align:left;">
+                    <div style="font-size:0.78rem; color:#94A3B8;">יחס סיכוי / סיכון (R:R)</div>
+                    <div style="font-size:1.45rem; font-weight:800; color:{rr_color}; direction:ltr; unicode-bidi:isolate;">{rr_str}</div>
+                    <div style="font-size:0.78rem; color:#CBD5E1; margin-top:2px;">
+                        שווי עסקה: <strong style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["pos_usd"]:,.2f}</strong>
+                    </div>
+                </div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; text-align:center;">
+                <div style="background:#131926; border:1px solid #1E2638; border-radius:10px; padding:10px;">
+                    <div style="font-size:0.76rem; color:#94A3B8;">סיכון למניה</div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["risk_per_share"]:,.2f}</div>
+                </div>
+                <div style="background:#131926; border:1px solid #1E2638; border-radius:10px; padding:10px;">
+                    <div style="font-size:0.76rem; color:#94A3B8;">סיכון כולל ב-SL</div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#F87171; direction:ltr; unicode-bidi:isolate;">-${res["actual_risk_usd"]:,.2f} ({res["sl_pct"]:.2f}%)</div>
+                </div>
+                <div style="background:#131926; border:1px solid #1E2638; border-radius:10px; padding:10px;">
+                    <div style="font-size:0.76rem; color:#94A3B8;">רווח צפוי ב-TP</div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#34D399; direction:ltr; unicode-bidi:isolate;">{tp_block}</div>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# === [SEC-02: TOP CONTROL BAR (LIVE MODE, TRADE CALC, NEW STOCKS SYNC)] ===
+def render_top_controls(all_symbols: list[str], df_market: pd.DataFrame) -> tuple[bool, int]:
+    c_live, c_freq, c_btn_now, c_btn_calc, c_new_box = st.columns([1.25, 1.15, 1.15, 1.15, 1.9])
 
     with c_live:
         live_on = st.toggle("מצב מסחר חי (LIVE)", value=False, key="screener_live_toggle")
@@ -60,6 +243,10 @@ def render_top_controls(all_symbols: list[str]) -> tuple[bool, int]:
             with st.spinner("מושך שערים חיים..."):
                 updated = refresh_live_prices_tv(all_symbols)
                 st.toast(f"עודכנו שערים חיים עבור {updated} מניות")
+
+    with c_btn_calc:
+        if st.button("חישוב עסקה", use_container_width=True):
+            _dialog_trade_calculator(df_market)
 
     with c_new_box:
         with st.popover("הוספה / סנכרון מניות חדשות", use_container_width=True):
@@ -553,7 +740,7 @@ def main() -> None:
     df_init = load_market_dataframe()
     all_symbols = df_init["symbol"].tolist() if not df_init.empty else []
 
-    live_on, run_every_sec = render_top_controls(all_symbols)
+    live_on, run_every_sec = render_top_controls(all_symbols, df_init)
 
     if live_on:
         @st.fragment(run_every=run_every_sec)
