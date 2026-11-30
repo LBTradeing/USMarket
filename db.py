@@ -5,7 +5,6 @@ import time
 from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
-import pandas_ta as ta
 import requests
 import yfinance as yf
 import streamlit as st
@@ -329,7 +328,7 @@ def _extract_swing_sr(df: pd.DataFrame, current_price: float, left: int, right: 
 def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple[bool, str, str]:
     """
     Checks existence first; if new/incomplete/inactive, runs combined BackOffice + Technicals
-    (including pandas-ta CCI & MACD) for that single ticker only.
+    (including CCI & MACD) for that single ticker only.
     Returns (ok, status_code, hebrew_message).
     """
     check = check_symbol_status(raw_symbol)
@@ -530,7 +529,7 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
         on_conflict="symbol",
     ).execute()
 
-    # 5. Technical calculations (pandas-ta + NumPy)
+    # 5. Technical calculations (pure pandas + NumPy)
     def pct_ret(lb: int):
         if len(closes) <= lb or float(closes.iloc[-(lb + 1)]) == 0:
             return None
@@ -562,39 +561,44 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
         elif rv5_v >= 1.25:
             volume_trend = "נפח חריג (מאבק כוחות)"
 
-    # CCI (20) via pandas-ta
+    # CCI (20)
     cci_value = None
     cci_status = "נייטרלי (ללא איתות קיצון)"
     try:
-        cci_s = ta.cci(high=highs, low=lows, close=closes, length=20)
-        if cci_s is not None and len(cci_s.dropna()) >= 2:
-            c_now, c_prev = float(cci_s.iloc[-1]), float(cci_s.iloc[-2])
-            cci_value = _clean_num(c_now, 2)
-            if c_prev < -100.0 <= c_now:
-                cci_status = "יציאה ממכירת יתר (חצה 100- מעלה)"
-            elif c_prev <= 0.0 < c_now:
-                cci_status = "מומנטום חיובי (חצה 0 מעלה)"
-            elif c_now >= 100.0:
-                cci_status = "מומנטום חזק / קניית יתר (מעל 100+)"
-            elif c_now <= -100.0:
-                cci_status = "מכירת יתר (מתחת ל-100-)"
-            elif c_now > 0:
-                cci_status = "חיובי מתון (בין 0 ל-100)"
-            else:
-                cci_status = "שלילי מתון (בין 0 ל-100-)"
+        if len(closes) >= 22:
+            tp = (highs + lows + closes) / 3.0
+            sma_tp = tp.rolling(20).mean()
+            mad_tp = tp.rolling(20).apply(lambda x: np.mean(np.abs(x - np.mean(x))), raw=True)
+            cci_s = ((tp - sma_tp) / (0.015 * mad_tp.replace(0, np.nan))).dropna()
+            if len(cci_s) >= 2:
+                c_now, c_prev = float(cci_s.iloc[-1]), float(cci_s.iloc[-2])
+                cci_value = _clean_num(c_now, 2)
+                if c_prev < -100.0 <= c_now:
+                    cci_status = "יציאה ממכירת יתר (חצה 100- מעלה)"
+                elif c_prev <= 0.0 < c_now:
+                    cci_status = "מומנטום חיובי (חצה 0 מעלה)"
+                elif c_now >= 100.0:
+                    cci_status = "מומנטום חזק / קניית יתר (מעל 100+)"
+                elif c_now <= -100.0:
+                    cci_status = "מכירת יתר (מתחת ל-100-)"
+                elif c_now > 0:
+                    cci_status = "חיובי מתון (בין 0 ל-100)"
+                else:
+                    cci_status = "שלילי מתון (בין 0 ל-100-)"
     except Exception:
         pass
 
-    # MACD (12, 26, 9) via pandas-ta
+    # MACD (12, 26, 9)
     macd_line, macd_signal, macd_hist, macd_status = None, None, None, "נייטרלי"
     try:
-        macd_df = ta.macd(close=closes, fast=12, slow=26, signal=9)
-        if macd_df is not None and len(macd_df.dropna()) >= 2:
-            m_col = [c for c in macd_df.columns if c.startswith("MACD_")][0]
-            h_col = [c for c in macd_df.columns if c.startswith("MACDh_")][0]
-            s_col = [c for c in macd_df.columns if c.startswith("MACDs_")][0]
-            m_now, s_now = float(macd_df[m_col].iloc[-1]), float(macd_df[s_col].iloc[-1])
-            h_now, h_prev = float(macd_df[h_col].iloc[-1]), float(macd_df[h_col].iloc[-2])
+        if len(closes) >= 35:
+            ema12 = closes.ewm(span=12, adjust=False).mean()
+            ema26 = closes.ewm(span=26, adjust=False).mean()
+            m_line_s = ema12 - ema26
+            m_sig_s = m_line_s.ewm(span=9, adjust=False).mean()
+            m_hist_s = m_line_s - m_sig_s
+            m_now, s_now = float(m_line_s.iloc[-1]), float(m_sig_s.iloc[-1])
+            h_now, h_prev = float(m_hist_s.iloc[-1]), float(m_hist_s.iloc[-2])
             macd_line, macd_signal, macd_hist = _clean_num(m_now, 4), _clean_num(s_now, 4), _clean_num(h_now, 4)
             if h_prev <= 0.0 < h_now:
                 macd_status = "חצייה שורית חדשה (Bullish Cross)"
@@ -614,9 +618,7 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
     def ma_blk(period: int, tv_k: str | None):
         mv = _clean_num(tv_row.get(tv_k), 2) if tv_k else None
         if mv is None and len(closes) >= period:
-            s_ma = ta.sma(close=closes, length=period)
-            if s_ma is not None and pd.notna(s_ma.iloc[-1]):
-                mv = _clean_num(s_ma.iloc[-1], 2)
+            mv = _clean_num(closes.rolling(period).mean().iloc[-1], 2)
         if not mv or mv <= 0:
             return None, None, None
         return ("Above" if price >= mv else "Below"), mv, _clean_num(((price - mv) / mv) * 100.0, 2)
@@ -627,13 +629,18 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
     ma200_s, ma200_v, ma200_d = ma_blk(200, "SMA200")
 
     rsi = _clean_num(tv_row.get("RSI"), 2)
-    if rsi is None:
-        rsi_s = ta.rsi(close=closes, length=14)
-        if rsi_s is not None and pd.notna(rsi_s.iloc[-1]):
+    if rsi is None and len(closes) >= 15:
+        delta = closes.diff()
+        gain = delta.clip(lower=0.0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+        loss = (-delta).clip(lower=0.0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+        rs = gain / loss.replace(0, np.nan)
+        rsi_s = (100.0 - (100.0 / (1.0 + rs))).dropna()
+        if not rsi_s.empty:
             rsi = _clean_num(rsi_s.iloc[-1], 2)
 
-    atr_series = ta.atr(high=highs, low=lows, close=closes, length=14)
-    atr_series = atr_series.dropna() if atr_series is not None else pd.Series(dtype=float)
+    prev_c = closes.shift(1)
+    tr = pd.concat([highs - lows, (highs - prev_c).abs(), (lows - prev_c).abs()], axis=1).max(axis=1)
+    atr_series = tr.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().dropna()
     atr_14 = _clean_num(tv_row.get("ATR"), 2) or (_clean_num(atr_series.iloc[-1], 2) if not atr_series.empty else None)
     atr_pct = _clean_num((atr_14 / price) * 100.0, 2) if atr_14 else None
 
