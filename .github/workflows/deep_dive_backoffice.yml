@@ -7,15 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: 'Max new/incomplete profiles to process (0 = all)'
+        description: 'Number of pending profiles to enrich (0 = all pending)'
         required: false
         default: '0'
         type: string
+      force_profiles:
+        description: 'Force re-check static profiles even if already filled'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   backoffice-sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,5 +41,6 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          BACKOFFICE_LIMIT: ${{ github.event.inputs.limit || '0' }}
-        run: python sync_backoffice.py
+          ENRICH_LIMIT: ${{ github.event.inputs.limit || '0' }}
+          FORCE_PROFILES: ${{ github.event.inputs.force_profiles || 'false' }}
+        run: python enrich_profiles.py
