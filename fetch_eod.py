@@ -1,22 +1,40 @@
-# === [SEC-01: IMPORTS, ENV & SUPABASE CLIENT] ===
 import os
 import math
 import time
-from datetime import datetime, timezone, timedelta
+import random
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
+import pandas_ta as ta
 import requests
 import yfinance as yf
 from supabase import create_client, Client
 
+# === [SEC-01: IMPORTS, ENV & SUPABASE CLIENT] ===
 SUPABASE_URL = os.environ["SUPABASE_URL"].strip()
 SUPABASE_KEY = os.environ["SUPABASE_KEY"].strip()
-FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "").strip()
 
 raw_limit = os.environ.get("EOD_LIMIT") or os.environ.get("LIMIT") or "0"
 EOD_LIMIT = int(raw_limit.strip() or "0")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
+BATCH_SIZE = 6
+BASE_PAUSE_SEC = 10.0
+MAX_HARD_SECONDS = 18600  # 5h 10m hard ceiling (below GitHub 6h limit)
+
+
+def compute_deadline_monotonic() -> float:
+    """Caps nightly run at 07:45 Israel Time (or MAX_HARD_SECONDS, whichever comes first)."""
+    start_mono = time.monotonic()
+    now_il = datetime.now(ISRAEL_TZ)
+    target_il = now_il.replace(hour=7, minute=45, second=0, microsecond=0)
+    if now_il >= target_il:
+        return start_mono + MAX_HARD_SECONDS
+    secs_left = max(300.0, (target_il - now_il).total_seconds())
+    return start_mono + min(MAX_HARD_SECONDS, secs_left)
 
 
 # === [SEC-02: NUMERIC SANITIZATION & WATCHLIST LOADER] ===
@@ -42,7 +60,7 @@ def fetch_active_watchlist(limit: int = 0) -> list[str]:
         .order("symbol")
         .execute()
     )
-    symbols = [r["symbol"].strip() for r in (resp.data or []) if r.get("symbol")]
+    symbols = [r["symbol"].strip().upper() for r in (resp.data or []) if r.get("symbol")]
     if limit > 0:
         symbols = symbols[:limit]
     print(f"Loaded {len(symbols)} active symbols from watchlist.")
@@ -51,7 +69,7 @@ def fetch_active_watchlist(limit: int = 0) -> list[str]:
 
 # === [SEC-03: TRADINGVIEW SCREENER BATCH FETCH] ===
 def fetch_tradingview_data(
-    symbols: list[str], batch_size: int = 150, pause_sec: float = 3.0
+    symbols: list[str], batch_size: int = 150, pause_sec: float = 2.5
 ) -> dict[str, dict]:
     """Fetches EOD snapshot metrics from TradingView Screener API in throttled batches."""
     url = "https://scanner.tradingview.com/america/scan"
@@ -112,43 +130,7 @@ def fetch_tradingview_data(
     return results
 
 
-# === [SEC-04: FINNHUB UPCOMING EARNINGS CALENDAR (CHUNKED 14-DAY WINDOWS)] ===
-def fetch_upcoming_earnings_finnhub() -> dict[str, str]:
-    """Fetches upcoming earnings dates over the next 98 days in 7 bi-weekly windows to avoid API truncation."""
-    if not FINNHUB_API_KEY:
-        print("FINNHUB_API_KEY not set; skipping upcoming earnings date lookup.")
-        return {}
-
-    today = datetime.now(timezone.utc).date()
-    url = "https://finnhub.io/api/v1/calendar/earnings"
-    earnings_map: dict[str, str] = {}
-
-    for chunk_idx in range(7):
-        win_start = today + timedelta(days=chunk_idx * 14)
-        win_end = win_start + timedelta(days=13)
-        params = {
-            "from": win_start.isoformat(),
-            "to": win_end.isoformat(),
-            "token": FINNHUB_API_KEY,
-        }
-        try:
-            resp = requests.get(url, params=params, timeout=25)
-            resp.raise_for_status()
-            for item in resp.json().get("earningsCalendar", []):
-                sym = str(item.get("symbol", "")).strip().upper()
-                dt_str = str(item.get("date", "")).strip()
-                if sym and dt_str:
-                    if sym not in earnings_map or dt_str < earnings_map[sym]:
-                        earnings_map[sym] = dt_str
-        except Exception as e:
-            print(f"[WARN] Finnhub earnings window {chunk_idx + 1}/7 issue: {e}")
-        time.sleep(0.4)
-
-    print(f"Finnhub loaded upcoming earnings dates for {len(earnings_map)} market tickers across 98 days.")
-    return earnings_map
-
-
-# === [SEC-05: HISTORICAL OHLCV BATCH DOWNLOADER] ===
+# === [SEC-04: THROTTLED HISTORICAL OHLCV DOWNLOADER WITH BACKOFF] ===
 def extract_ticker_df(raw_df: pd.DataFrame, yf_sym: str) -> pd.DataFrame:
     """Safely extracts single-ticker OHLCV DataFrame from yf.download output."""
     if raw_df is None or raw_df.empty:
@@ -170,78 +152,167 @@ def extract_ticker_df(raw_df: pd.DataFrame, yf_sym: str) -> pd.DataFrame:
     return df.sort_index()
 
 
-def fetch_historical_bars(
-    yf_tickers: list[str], batch_size: int = 20, pause_sec: float = 5.0
+def download_yf_batch_with_backoff(
+    yf_tickers: list[str], deadline_mono: float
 ) -> dict[str, pd.DataFrame]:
-    """Downloads 3y daily OHLCV bars in small, spaced chunks with cooldown retry."""
+    """Downloads 3y daily OHLCV bars for a small batch with exponential backoff + single fallback."""
     hist_map: dict[str, pd.DataFrame] = {}
-    total_batches = math.ceil(len(yf_tickers) / batch_size)
+    if not yf_tickers:
+        return hist_map
 
-    for idx, i in enumerate(range(0, len(yf_tickers), batch_size), start=1):
-        batch = yf_tickers[i : i + batch_size]
-        print(f"Fetching historical batch {idx}/{total_batches} ({len(batch)} symbols)...")
+    backoff_waits = [45.0, 120.0, 240.0]
+    remaining = list(yf_tickers)
 
-        for attempt in (1, 2):
+    for attempt in range(len(backoff_waits) + 1):
+        if not remaining or time.monotonic() >= deadline_mono:
+            break
+        try:
+            raw_df = yf.download(
+                tickers=remaining,
+                period="3y",
+                interval="1d",
+                auto_adjust=False,
+                group_by="ticker",
+                progress=False,
+                threads=False,
+            )
+            for yf_sym in remaining:
+                df = extract_ticker_df(raw_df, yf_sym)
+                if not df.empty:
+                    hist_map[yf_sym] = df
+        except Exception as e:
+            print(f"[WARN] Yahoo batch attempt {attempt + 1} issue on {remaining}: {e}")
+
+        remaining = [s for s in remaining if s not in hist_map]
+        if not remaining:
+            break
+
+        if attempt < len(backoff_waits):
+            wait_s = backoff_waits[attempt] + random.uniform(2.0, 7.0)
+            if time.monotonic() + wait_s >= deadline_mono:
+                print("[Cutoff] Approaching 07:45 IL deadline, skipping further retries.")
+                break
+            print(f"[BACKOFF] Missing {remaining} — cooling down {wait_s:.1f}s before retry {attempt + 2}...")
+            time.sleep(wait_s)
+
+    # Single-ticker fallback for any stubborn symbol in the batch
+    if remaining and time.monotonic() + 15.0 < deadline_mono:
+        for yf_sym in list(remaining):
+            if time.monotonic() + 10.0 >= deadline_mono:
+                break
             try:
-                raw_df = yf.download(
-                    tickers=batch,
-                    period="3y",
-                    interval="1d",
-                    auto_adjust=False,
-                    group_by="ticker",
-                    progress=False,
-                    threads=False,
-                )
-                batch_hits = 0
-                for yf_sym in batch:
-                    df = extract_ticker_df(raw_df, yf_sym)
-                    if not df.empty:
-                        hist_map[yf_sym] = df
-                        batch_hits += 1
-
-                if batch_hits > 0 or attempt == 2:
-                    break
-                print(f"[RETRY] Batch {idx} returned empty, cooling down 15s...")
-                time.sleep(15.0)
+                time.sleep(5.0 + random.uniform(0.5, 2.0))
+                t_df = yf.Ticker(yf_sym).history(period="3y", interval="1d", auto_adjust=False)
+                df = extract_ticker_df(t_df, yf_sym)
+                if not df.empty:
+                    hist_map[yf_sym] = df
             except Exception as e:
-                print(f"[WARN] Historical batch {idx}/{total_batches} attempt {attempt} issue: {e}")
-                if attempt == 1:
-                    time.sleep(15.0)
+                print(f"[WARN] Single-ticker fallback failed for {yf_sym}: {e}")
 
-        if idx < total_batches:
-            time.sleep(pause_sec)
-
-    print(f"Historical bars retrieved for {len(hist_map)}/{len(yf_tickers)} tickers.")
     return hist_map
 
 
-# === [SEC-06: TECHNICAL INDICATORS, ATR SQUEEZE & SWING S/R LEVELS] ===
-def compute_wilder_rsi(closes: pd.Series, period: int = 14) -> float | None:
-    if len(closes) < period + 1:
-        return None
-    delta = closes.diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-    avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    last_loss = avg_loss.iloc[-1]
-    if last_loss == 0:
-        return 100.0
-    rs = avg_gain.iloc[-1] / last_loss
-    return clean_num(100.0 - (100.0 / (1.0 + rs)), 2)
+# === [SEC-05: TECHNICAL INDICATORS (PANDAS-TA) & SWING S/R LEVELS (NUMPY)] ===
+def compute_ta_indicators(df: pd.DataFrame) -> dict:
+    """Computes CCI(20), MACD(12,26,9), RSI(14), ATR(14) series & SMA150 using pandas-ta."""
+    out = {
+        "cci_value": None,
+        "cci_status": "נייטרלי (ללא איתות קיצון)",
+        "macd_line": None,
+        "macd_signal": None,
+        "macd_hist": None,
+        "macd_status": "נייטרלי",
+        "rsi_ta": None,
+        "atr_series": pd.Series(dtype=float),
+        "sma_150": None,
+    }
+    if df is None or len(df) < 25:
+        return out
 
+    closes = df["Close"].astype(float)
+    highs = df["High"].astype(float)
+    lows = df["Low"].astype(float)
 
-def compute_atr_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
-    if len(df) < period + 1:
-        return pd.Series(dtype=float)
-    high = df["High"]
-    low = df["Low"]
-    prev_close = df["Close"].shift(1)
-    tr = pd.concat(
-        [(high - low), (high - prev_close).abs(), (low - prev_close).abs()],
-        axis=1,
-    ).max(axis=1)
-    return tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    # 1. CCI (20) via pandas-ta
+    try:
+        cci_s = ta.cci(high=highs, low=lows, close=closes, length=20)
+        if cci_s is not None and len(cci_s.dropna()) >= 2:
+            c_now = float(cci_s.iloc[-1])
+            c_prev = float(cci_s.iloc[-2])
+            out["cci_value"] = clean_num(c_now, 2)
+            if c_prev < -100.0 <= c_now:
+                out["cci_status"] = "יציאה ממכירת יתר (חצה 100- מעלה)"
+            elif c_prev <= 0.0 < c_now:
+                out["cci_status"] = "מומנטום חיובי (חצה 0 מעלה)"
+            elif c_now >= 100.0:
+                out["cci_status"] = "מומנטום חזק / קניית יתר (מעל 100+)"
+            elif c_now <= -100.0:
+                out["cci_status"] = "מכירת יתר (מתחת ל-100-)"
+            elif c_now > 0:
+                out["cci_status"] = "חיובי מתון (בין 0 ל-100)"
+            else:
+                out["cci_status"] = "שלילי מתון (בין 0 ל-100-)"
+    except Exception:
+        pass
+
+    # 2. MACD (12, 26, 9) via pandas-ta
+    try:
+        macd_df = ta.macd(close=closes, fast=12, slow=26, signal=9)
+        if macd_df is not None and len(macd_df.dropna()) >= 2:
+            m_col = [c for c in macd_df.columns if c.startswith("MACD_")][0]
+            h_col = [c for c in macd_df.columns if c.startswith("MACDh_")][0]
+            s_col = [c for c in macd_df.columns if c.startswith("MACDs_")][0]
+
+            m_now = float(macd_df[m_col].iloc[-1])
+            s_now = float(macd_df[s_col].iloc[-1])
+            h_now = float(macd_df[h_col].iloc[-1])
+            h_prev = float(macd_df[h_col].iloc[-2])
+
+            out["macd_line"] = clean_num(m_now, 4)
+            out["macd_signal"] = clean_num(s_now, 4)
+            out["macd_hist"] = clean_num(h_now, 4)
+
+            if h_prev <= 0.0 < h_now:
+                out["macd_status"] = "חצייה שורית חדשה (Bullish Cross)"
+            elif h_prev >= 0.0 > h_now:
+                out["macd_status"] = "חצייה דובית חדשה (Bearish Cross)"
+            elif m_now > s_now and h_now >= h_prev:
+                out["macd_status"] = "שורי מתחזק (מעל Signal)"
+            elif m_now > s_now:
+                out["macd_status"] = "שורי נחלש (מעל Signal)"
+            elif m_now < s_now and h_now <= h_prev:
+                out["macd_status"] = "דובי מתחזק (מתחת ל-Signal)"
+            else:
+                out["macd_status"] = "דובי מתמתן (מתחת ל-Signal)"
+    except Exception:
+        pass
+
+    # 3. Wilder RSI (14) via pandas-ta
+    try:
+        rsi_s = ta.rsi(close=closes, length=14)
+        if rsi_s is not None and pd.notna(rsi_s.iloc[-1]):
+            out["rsi_ta"] = clean_num(rsi_s.iloc[-1], 2)
+    except Exception:
+        pass
+
+    # 4. ATR (14) series via pandas-ta
+    try:
+        atr_s = ta.atr(high=highs, low=lows, close=closes, length=14)
+        if atr_s is not None:
+            out["atr_series"] = atr_s.dropna()
+    except Exception:
+        pass
+
+    # 5. SMA 150 via pandas-ta
+    try:
+        if len(closes) >= 150:
+            sma150_s = ta.sma(close=closes, length=150)
+            if sma150_s is not None and pd.notna(sma150_s.iloc[-1]):
+                out["sma_150"] = clean_num(sma150_s.iloc[-1], 2)
+    except Exception:
+        pass
+
+    return out
 
 
 def cluster_levels(levels: list[float], tolerance_pct: float = 0.004) -> list[float]:
@@ -261,7 +332,7 @@ def cluster_levels(levels: list[float], tolerance_pct: float = 0.004) -> list[fl
 def extract_swing_sr(
     df: pd.DataFrame, current_price: float, left: int, right: int
 ) -> tuple[list[float | None], list[float | None]]:
-    """Finds 5 closest supports below price and 5 closest resistances above price."""
+    """Finds 5 closest supports below price and 5 closest resistances above price using NumPy."""
     if df is None or len(df) < (left + right + 1) or current_price <= 0:
         return [None] * 5, [None] * 5
 
@@ -312,12 +383,11 @@ def daily_step_return(closes: pd.Series, days_ago: int) -> float | None:
     return clean_num(((curr_val - prev_val) / prev_val) * 100.0, 2)
 
 
-# === [SEC-07: SNAPSHOT BUILDER FOR SINGLE SYMBOL] ===
+# === [SEC-06: SNAPSHOT BUILDER FOR SINGLE SYMBOL] ===
 def build_snapshot_row(
     symbol: str,
     tv: dict,
     df: pd.DataFrame,
-    next_earnings: str | None,
     now_iso: str,
 ) -> dict | None:
     has_df = df is not None and not df.empty
@@ -405,10 +475,32 @@ def build_snapshot_row(
             return None
         return clean_num(daily_vol / avg_v, 2)
 
-    def calc_ma_block(period: int, tv_key: str | None) -> tuple[str | None, float | None, float | None]:
-        ma_val = clean_num(tv.get(tv_key), 2) if tv_key else None
+    rvol5 = calc_rel_vol(5)
+
+    # Volume Trend classification
+    volume_trend = "נפח שקט (נייטרלי)"
+    if has_df and len(df) >= 2:
+        hi_last = float(df["High"].iloc[-1])
+        lo_last = float(df["Low"].iloc[-1])
+        cl_last = float(closes.iloc[-1])
+        prev_cl = float(closes.iloc[-2])
+        close_pos = ((cl_last - lo_last) / (hi_last - lo_last)) if hi_last > lo_last else 0.5
+        rv5_v = rvol5 or 1.0
+        if rv5_v >= 1.15 and cl_last >= prev_cl and close_pos >= 0.55:
+            volume_trend = "לחץ קונים (איסוף)"
+        elif rv5_v >= 1.15 and cl_last < prev_cl and close_pos <= 0.45:
+            volume_trend = "לחץ מוכרים (פיזור)"
+        elif rv5_v >= 1.25:
+            volume_trend = "נפח חריג (מאבק כוחות)"
+
+    ta_pack = compute_ta_indicators(df) if has_df else {}
+
+    def calc_ma_block(period: int, tv_key: str | None, precomputed: float | None = None) -> tuple[str | None, float | None, float | None]:
+        ma_val = clean_num(tv.get(tv_key), 2) if tv_key else precomputed
         if ma_val is None and has_df and len(closes) >= period:
-            ma_val = clean_num(closes.iloc[-period:].mean(), 2)
+            s_ma = ta.sma(close=closes.astype(float), length=period)
+            if s_ma is not None and pd.notna(s_ma.iloc[-1]):
+                ma_val = clean_num(s_ma.iloc[-1], 2)
         if ma_val is None or ma_val <= 0:
             return None, None, None
         status = "Above" if price >= ma_val else "Below"
@@ -417,20 +509,17 @@ def build_snapshot_row(
 
     ma20_st, ma20_v, ma20_d = calc_ma_block(20, "SMA20")
     ma50_st, ma50_v, ma50_d = calc_ma_block(50, "SMA50")
-    ma150_st, ma150_v, ma150_d = calc_ma_block(150, None)
+    ma150_st, ma150_v, ma150_d = calc_ma_block(150, None, ta_pack.get("sma_150"))
     ma200_st, ma200_v, ma200_d = calc_ma_block(200, "SMA200")
 
-    rsi = clean_num(tv.get("RSI"), 2)
-    if rsi is None and has_df:
-        rsi = compute_wilder_rsi(closes, 14)
+    rsi = clean_num(tv.get("RSI"), 2) or ta_pack.get("rsi_ta")
 
-    atr_series = compute_atr_series(df, 14) if has_df else pd.Series(dtype=float)
+    atr_series = ta_pack.get("atr_series", pd.Series(dtype=float))
     atr_14 = clean_num(tv.get("ATR"), 2)
     if atr_14 is None and not atr_series.empty:
         atr_14 = clean_num(atr_series.iloc[-1], 2)
     atr_pct = clean_num((atr_14 / price) * 100.0, 2) if (atr_14 is not None and price > 0) else None
 
-    # ATR Squeeze %: contraction of current ATR vs 50-session peak ATR (0% = peak volatility, higher = tighter squeeze)
     atr_squeeze_pct = None
     if not atr_series.empty and len(atr_series) >= 20:
         recent_atr = atr_series.iloc[-50:]
@@ -451,6 +540,7 @@ def build_snapshot_row(
     else:
         w_sup, w_res = [None] * 5, [None] * 5
 
+    # Note: next_earnings_date is intentionally omitted so Deep Dive BackOffice's value is preserved
     return {
         "symbol": symbol,
         "price": price,
@@ -476,7 +566,7 @@ def build_snapshot_row(
         "vol_2d": vol_2d,
         "vol_3d": vol_3d,
         "vol_4d": vol_4d,
-        "rel_vol_5d": calc_rel_vol(5),
+        "rel_vol_5d": rvol5,
         "rel_vol_10d": calc_rel_vol(10),
         "rel_vol_15d": calc_rel_vol(15),
         "rel_vol_20d": calc_rel_vol(20),
@@ -494,6 +584,13 @@ def build_snapshot_row(
         "ma_200_value": ma200_v,
         "ma_200_dist_pct": ma200_d,
         "rsi": rsi,
+        "cci_value": ta_pack.get("cci_value"),
+        "cci_status": ta_pack.get("cci_status"),
+        "macd_line": ta_pack.get("macd_line"),
+        "macd_signal": ta_pack.get("macd_signal"),
+        "macd_hist": ta_pack.get("macd_hist"),
+        "macd_status": ta_pack.get("macd_status"),
+        "volume_trend": volume_trend,
         "atr_14": atr_14,
         "atr_pct": atr_pct,
         "atr_squeeze_pct": atr_squeeze_pct,
@@ -517,54 +614,72 @@ def build_snapshot_row(
         "w_r_3": w_res[2],
         "w_r_4": w_res[3],
         "w_r_5": w_res[4],
-        "next_earnings_date": next_earnings,
         "updated_at": now_iso,
     }
 
 
-# === [SEC-08: MAIN PIPELINE EXECUTION & SUPABASE UPSERT] ===
+# === [SEC-07: MAIN PIPELINE EXECUTION & INCREMENTAL CHECKPOINTING] ===
 def main():
+    deadline_mono = compute_deadline_monotonic()
+    now_il = datetime.now(ISRAEL_TZ)
+    print(f"=== Starting Deep Dive Technicals at {now_il.strftime('%Y-%m-%d %H:%M:%S %Z')} ===")
+
     symbols = fetch_active_watchlist(limit=EOD_LIMIT)
     if not symbols:
         print("No active symbols found in watchlist.")
         return
 
-    tv_data = fetch_tradingview_data(symbols, batch_size=150, pause_sec=3.0)
-    earnings_map = fetch_upcoming_earnings_finnhub()
+    tv_data = fetch_tradingview_data(symbols, batch_size=150, pause_sec=2.5)
 
     yf_map = {
         sym: sym.split(":")[-1].strip().upper().replace(".", "-")
         for sym in symbols
     }
-    unique_yf_tickers = sorted(set(yf_map.values()))
-    hist_map = fetch_historical_bars(unique_yf_tickers, batch_size=20, pause_sec=5.0)
+    clean_to_orig_syms: dict[str, list[str]] = {}
+    for sym, yf_sym in yf_map.items():
+        clean_to_orig_syms.setdefault(yf_sym, []).append(sym)
+
+    unique_yf_tickers = sorted(clean_to_orig_syms.keys())
+    batches = [unique_yf_tickers[i : i + BATCH_SIZE] for i in range(0, len(unique_yf_tickers), BATCH_SIZE)]
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    snapshot_rows: list[dict] = []
+    total_saved = 0
+    skipped_syms: list[str] = []
 
-    for sym in symbols:
-        base_ticker = sym.split(":")[-1].strip().upper()
-        yf_sym = yf_map[sym]
-        row = build_snapshot_row(
-            symbol=sym,
-            tv=tv_data.get(sym, {}),
-            df=hist_map.get(yf_sym, pd.DataFrame()),
-            next_earnings=earnings_map.get(base_ticker),
-            now_iso=now_iso,
-        )
-        if row:
-            snapshot_rows.append(row)
-        else:
-            print(f"[SKIP] Insufficient price data for {sym}")
+    for b_idx, batch in enumerate(batches, start=1):
+        if time.monotonic() >= deadline_mono:
+            print(f"[Cutoff] Reached 07:45 IL safety deadline at batch {b_idx}/{len(batches)}.")
+            break
 
-    print(f"Built {len(snapshot_rows)}/{len(symbols)} snapshot rows. Upserting to Supabase...")
+        print(f"[Batch {b_idx}/{len(batches)}] Fetching {batch}...")
+        hist_map = download_yf_batch_with_backoff(batch, deadline_mono)
 
-    upsert_batch_size = 100
-    for i in range(0, len(snapshot_rows), upsert_batch_size):
-        chunk = snapshot_rows[i : i + upsert_batch_size]
-        supabase.table("stocks_snapshot").upsert(chunk, on_conflict="symbol").execute()
+        batch_rows: list[dict] = []
+        for yf_sym in batch:
+            df_bars = hist_map.get(yf_sym, pd.DataFrame())
+            for orig_sym in clean_to_orig_syms.get(yf_sym, []):
+                row = build_snapshot_row(
+                    symbol=orig_sym,
+                    tv=tv_data.get(orig_sym, {}),
+                    df=df_bars,
+                    now_iso=now_iso,
+                )
+                if row:
+                    batch_rows.append(row)
+                else:
+                    skipped_syms.append(orig_sym)
 
-    print(f"EOD sync completed successfully: {len(snapshot_rows)} stocks updated.")
+        if batch_rows:
+            supabase.table("stocks_snapshot").upsert(batch_rows, on_conflict="symbol").execute()
+            total_saved += len(batch_rows)
+            print(f"[Batch {b_idx}/{len(batches)}] Saved {len(batch_rows)} rows (Total: {total_saved}/{len(symbols)}).")
+
+        if b_idx < len(batches) and time.monotonic() < deadline_mono:
+            time.sleep(BASE_PAUSE_SEC + random.uniform(1.0, 3.5))
+
+    print(f"=== Deep Dive Technicals Completed | Saved: {total_saved}/{len(symbols)} ===")
+    if skipped_syms:
+        print(f"Skipped / incomplete tickers ({len(skipped_syms)}): {skipped_syms}")
 
 
 if __name__ == "__main__":
