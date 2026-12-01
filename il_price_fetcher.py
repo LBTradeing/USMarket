@@ -403,7 +403,8 @@ def sync_all_active_fund_prices(
     include_cpi: bool = True,
 ) -> Dict[str, Any]:
     """
-    מושך שער עדכני לכל הקרנות הפעילות (is_active = True) ושומר ב-il_fund_prices,
+    מושך שער עדכני לכל הקרנות הפעילות (is_active = True) ושומר ב-il_fund_prices
+    רק אם השער השתנה לעומת השער האחרון השמור (כדי למנוע כפילויות שמאפסות שינוי יומי),
     ובמקביל מעדכן את מדד המחירים לצרכן החודשי מהלמ"ס.
     """
     client = supabase or get_supabase_client()
@@ -412,14 +413,27 @@ def sync_all_active_fund_prices(
     funds_resp = client.table("il_funds").select("fund_id, name, isin").eq("is_active", True).execute()
     active_funds = funds_resp.data or []
     if not active_funds:
-        return {"updated_count": 0, "total_active": 0, "failed_funds": [], "details": [], "cpi_synced": 0}
+        return {
+            "updated_count": 0,
+            "unchanged_count": 0,
+            "cleaned_duplicates_count": 0,
+            "total_active": 0,
+            "failed_funds": [],
+            "details": [],
+            "cpi_synced": 0,
+            "target_date": run_date,
+            "timestamp": datetime.now(ISRAEL_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        }
 
-    last_prices: Dict[str, float] = {}
+    # שליפת השער האחרון שלפני run_date + בדיקה אם כבר קיימת רשומה עבור run_date
+    last_prev_records: Dict[str, Tuple[str, float]] = {}
+    existing_today_prices: Dict[str, float] = {}
+
     for f in active_funds:
         fid = f["fund_id"]
         p_resp = (
             client.table("il_fund_prices")
-            .select("price_agorot")
+            .select("price_date, price_agorot")
             .eq("fund_id", fid)
             .lt("price_date", run_date)
             .order("price_date", desc=True)
@@ -427,27 +441,64 @@ def sync_all_active_fund_prices(
             .execute()
         )
         if p_resp.data:
-            last_prices[fid] = float(p_resp.data[0]["price_agorot"])
+            last_prev_records[fid] = (
+                str(p_resp.data[0]["price_date"]),
+                float(p_resp.data[0]["price_agorot"]),
+            )
+
+        today_resp = (
+            client.table("il_fund_prices")
+            .select("price_agorot")
+            .eq("fund_id", fid)
+            .eq("price_date", run_date)
+            .limit(1)
+            .execute()
+        )
+        if today_resp.data:
+            existing_today_prices[fid] = float(today_resp.data[0]["price_agorot"])
 
     records_to_upsert: List[Dict[str, Any]] = []
     failed_funds: List[Dict[str, str]] = []
     details: List[Dict[str, Any]] = []
+    unchanged_count = 0
+    cleaned_duplicates_count = 0
 
     with requests.Session() as sess:
         for f in active_funds:
             fid = f["fund_id"]
             fname = f["name"]
             fisin = f.get("isin")
+            prev_rec = last_prev_records.get(fid)
+            prev_date = prev_rec[0] if prev_rec else None
+            prev_price = prev_rec[1] if prev_rec else None
+
             quote = fetch_single_fund_quote(
                 fid,
                 target_date=run_date,
-                last_known_price=last_prices.get(fid),
+                last_known_price=prev_price,
                 isin=fisin,
                 session=sess,
             )
             if quote:
-                records_to_upsert.append(quote)
-                details.append({**quote, "name": fname, "status": "ok"})
+                fetched_price = float(quote["price_agorot"])
+                if prev_price is not None and abs(fetched_price - prev_price) < 0.0001:
+                    # השער בבורסה טרם השתנה לעומת יום המסחר האחרון — לא שומרים שורה כפולה להיום
+                    unchanged_count += 1
+                    if fid in existing_today_prices and abs(existing_today_prices[fid] - prev_price) < 0.0001:
+                        client.table("il_fund_prices").delete().eq("fund_id", fid).eq("price_date", run_date).execute()
+                        cleaned_duplicates_count += 1
+
+                    details.append({
+                        "fund_id": fid,
+                        "name": fname,
+                        "price_date": prev_date or run_date,
+                        "price_agorot": round(prev_price, 4),
+                        "source": quote["source"],
+                        "status": "unchanged",
+                    })
+                else:
+                    records_to_upsert.append(quote)
+                    details.append({**quote, "name": fname, "status": "ok"})
             else:
                 failed_funds.append({"fund_id": fid, "name": fname})
                 details.append({"fund_id": fid, "name": fname, "status": "failed"})
@@ -460,6 +511,8 @@ def sync_all_active_fund_prices(
 
     return {
         "updated_count": len(records_to_upsert),
+        "unchanged_count": unchanged_count,
+        "cleaned_duplicates_count": cleaned_duplicates_count,
         "total_active": len(active_funds),
         "failed_funds": failed_funds,
         "details": details,
@@ -480,10 +533,16 @@ if __name__ == "__main__":
     summary = sync_all_active_fund_prices(supabase=client, include_cpi=True)
     print(
         f"עודכנו {summary['updated_count']} מתוך {summary['total_active']} קרנות "
+        f"(ללא שינוי: {summary['unchanged_count']}) "
         f"עבור תאריך {summary['target_date']} | סונכרנו {summary['cpi_synced']} חודשי מדד ({summary['timestamp']})."
     )
     for item in summary["details"]:
         if item["status"] == "ok":
             print(f"  [OK] {item['fund_id']} ({item['name']}): {item['price_agorot']} אג' | מקור: {item['source']}")
+        elif item["status"] == "unchanged":
+            print(
+                f"  [UNCHANGED] {item['fund_id']} ({item['name']}): {item['price_agorot']} אג' "
+                f"(זהה לשער מ-{item['price_date']}) | מקור: {item['source']}"
+            )
         else:
             print(f"  [FAIL] {item['fund_id']} ({item['name']}): לא נמצא שער תקין באף מקור")
