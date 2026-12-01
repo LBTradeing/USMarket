@@ -444,11 +444,38 @@ def _render_top_bar_and_tx_modal(data: Dict[str, Any], subpage_label: str) -> No
         if st.button("רענן שערים עכשיו", key="ilp_btn_sync_now", use_container_width=True):
             with st.spinner("מסנכרן שערים מביזפורטל ומדד מהלמ\"ס..."):
                 res = trigger_manual_price_sync()
-            st.success(
-                f"סונכרנו {res['updated_count']} מתוך {res['total_active']} קרנות "
-                f"ו-{res.get('cpi_synced', 0)} חודשי מדד."
-            )
+            updated_cnt = res.get("updated_count", 0)
+            unchanged_cnt = res.get("unchanged_count", 0)
+            total_act = res.get("total_active", 0)
+            cpi_cnt = res.get("cpi_synced", 0)
+
+            if updated_cnt > 0:
+                st.session_state["ilp_sync_feedback"] = (
+                    "success",
+                    f"עודכנו שערים חדשים עבור {updated_cnt} מתוך {total_act} קרנות (וסונכרנו {cpi_cnt} חודשי מדד).",
+                )
+            elif unchanged_cnt > 0:
+                st.session_state["ilp_sync_feedback"] = (
+                    "info",
+                    f"השערים בבורסה טרם התעדכנו להיום ({unchanged_cnt} קרנות ללא שינוי מהשער האחרון) — "
+                    f"מוצג השינוי היומי האחרון הקיים. סונכרנו {cpi_cnt} חודשי מדד.",
+                )
+            else:
+                st.session_state["ilp_sync_feedback"] = (
+                    "warning",
+                    f"לא נמצאו שערים חדשים לעדכון (סונכרנו {cpi_cnt} חודשי מדד).",
+                )
             st.rerun()
+
+    feedback = st.session_state.pop("ilp_sync_feedback", None)
+    if feedback:
+        level, msg = feedback
+        if level == "success":
+            st.success(msg)
+        elif level == "info":
+            st.info(msg)
+        else:
+            st.warning(msg)
 
     if st.session_state["ilp_show_tx_form"]:
         with st.container(border=True):
@@ -1185,5 +1212,6 @@ def render_il_portfolio(subpage: Optional[str] = None) -> None:
         _render_holdings_analysis_page(data)
     else:
         _render_visuals_placeholder()
+
 
 render_il_portfolio()
