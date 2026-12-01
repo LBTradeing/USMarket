@@ -111,8 +111,9 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
     """
     מנוע החישוב המרכזי של התיק הישראלי:
     - מחשב שווי נוכחי, עלות ממוצעת, הון מושקע, רווח כולל (כללי) ורווח פעיל, שינוי יומי ומגמת 21 ימי מסחר.
+    - מחשב שינוי יומי ותאריך עדכון לפי השינוי האחרון האמיתי של הקרן (ללא איפוס מרענון אמצע-יום).
     - מחשב טווחי זמן מתגלגלים כולל שבועי לפי 5 ימי מסחר אחרונים.
-    - משחזר שווי היסטורי ("מכונת זמן") כולל 7 הקרנות ההיסטוריות שנמכרו בעבר.
+    - משחזר שווי היסטורי ("מכונת זמן") כולל הקרנות ההיסטוריות שנמכרו בעבר.
     - מחשב תשואות שנתיות וחודשיות (נומינלי מול ריאלי לפי מדד הלמ"ס).
     """
     funds_rows, tx_rows, price_rows, cpi_rows = load_il_raw_tables()
@@ -155,7 +156,11 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         if p_ag > 0:
             prices_by_fund.setdefault(fid, []).append((p_date, p_ag, p_nis))
 
+    # price_lookup: לכל תאריך מוחלט (לשחזור שווי היסטורי)
+    # effective_price_lookup: דחיסת רצף שערים זהים לתאריך המקורי שבו השער פורסם לראשונה
     price_lookup: Dict[str, Tuple[List[str], List[float], List[float]]] = {}
+    effective_price_lookup: Dict[str, Tuple[List[str], List[float], List[float]]] = {}
+
     for fid, plist in prices_by_fund.items():
         dedup: Dict[str, Tuple[float, float]] = {}
         for d_str, ag, nis in plist:
@@ -166,6 +171,18 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             [dedup[d][0] for d in sorted_dates],
             [dedup[d][1] for d in sorted_dates],
         )
+
+        eff_dates: List[str] = []
+        eff_ag: List[float] = []
+        eff_nis: List[float] = []
+        for d_str in sorted_dates:
+            ag, nis = dedup[d_str]
+            if eff_ag and abs(ag - eff_ag[-1]) < 0.0001:
+                continue
+            eff_dates.append(d_str)
+            eff_ag.append(ag)
+            eff_nis.append(nis)
+        effective_price_lookup[fid] = (eff_dates, eff_ag, eff_nis)
 
     # 2. עיבוד יומן התנועות והחזקות
     fund_state: Dict[str, Dict[str, Any]] = {
@@ -330,14 +347,17 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         if not is_active and qty <= 0.01:
             continue
 
-        dates_arr, ag_arr, nis_arr = price_lookup.get(fid, ([], [], []))
-        cur_p_nis = nis_arr[-1] if nis_arr else _get_price_nis_at(fid, today_str)
-        cur_p_ag = ag_arr[-1] if ag_arr else (cur_p_nis * 100.0)
+        # שימוש בסדרה האפקטיבית (ללא כפילויות אמצע-יום) לשער אחרון, תאריך עדכון ושינוי יומי
+        eff_dates, eff_ag, eff_nis = effective_price_lookup.get(fid, ([], [], []))
+        raw_dates, _, raw_nis = price_lookup.get(fid, ([], [], []))
+
+        cur_p_nis = eff_nis[-1] if eff_nis else _get_price_nis_at(fid, today_str)
+        cur_p_ag = eff_ag[-1] if eff_ag else (cur_p_nis * 100.0)
         last_date_fmt = ""
-        if dates_arr:
-            if dates_arr[-1] > latest_price_date_iso:
-                latest_price_date_iso = dates_arr[-1]
-            ld = date.fromisoformat(dates_arr[-1])
+        if eff_dates:
+            if eff_dates[-1] > latest_price_date_iso:
+                latest_price_date_iso = eff_dates[-1]
+            ld = date.fromisoformat(eff_dates[-1])
             last_date_fmt = ld.strftime("%d/%m/%Y")
 
         cur_val = qty * cur_p_nis
@@ -347,9 +367,9 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         total_profit = cur_val - cost_nis
         total_yield = ((total_profit / cost_nis) * 100.0) if cost_nis > 0 else 0.0
 
-        # שינוי יומי מול השער הקודם בטבלה
-        if len(nis_arr) >= 2:
-            prev_p_nis = nis_arr[-2]
+        # שינוי יומי אחרון שקיים לקרן (השוואה מול יום המסחר השונה הקודם)
+        if len(eff_nis) >= 2:
+            prev_p_nis = eff_nis[-2]
             daily_change_nis = (cur_p_nis - prev_p_nis) * qty
             daily_change_pct = ((cur_p_nis - prev_p_nis) / prev_p_nis * 100.0) if prev_p_nis > 0 else 0.0
         else:
@@ -357,16 +377,16 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             daily_change_pct = 0.0
 
         # קו מגמה של 21 ימי מסחר אחרונים
-        sparkline = ag_arr[-21:] if ag_arr else []
+        sparkline = eff_ag[-21:] if eff_ag else []
 
         agg_daily_nis += daily_change_nis
         total_value_current += cur_val
         total_cost_active += cost_nis
 
-        # שבועי: 5 ימי המסחר האחרונים (nis_arr[-6] מול nis_arr[-1])
+        # שבועי: 5 ימי המסחר האחרונים (eff_nis[-6] מול eff_nis[-1])
         periods_dict: Dict[str, Optional[float]] = {}
-        if len(nis_arr) >= 2 and cur_p_nis > 0:
-            p_5d_nis = nis_arr[-6] if len(nis_arr) >= 6 else nis_arr[0]
+        if len(eff_nis) >= 2 and cur_p_nis > 0:
+            p_5d_nis = eff_nis[-6] if len(eff_nis) >= 6 else eff_nis[0]
             if p_5d_nis > 0:
                 periods_dict["wYield"] = ((cur_p_nis - p_5d_nis) / p_5d_nis) * 100.0
                 periods_dict["wProfit"] = (cur_p_nis - p_5d_nis) * qty
@@ -387,10 +407,10 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
         for k, delta_days in calendar_intervals.items():
             target_dt_str = (today_dt - timedelta(days=delta_days)).isoformat()
             p_past_nis = 0.0
-            if dates_arr:
-                idx = bisect_right(dates_arr, target_dt_str) - 1
+            if raw_dates:
+                idx = bisect_right(raw_dates, target_dt_str) - 1
                 if idx >= 0:
-                    p_past_nis = nis_arr[idx]
+                    p_past_nis = raw_nis[idx]
 
             if p_past_nis > 0 and cur_p_nis > 0:
                 periods_dict[f"{k}Yield"] = ((cur_p_nis - p_past_nis) / p_past_nis) * 100.0
@@ -423,7 +443,7 @@ def compute_il_portfolio_analytics() -> Dict[str, Any]:
             val_end = q_end * p_end
             prof_y = val_end - val_start - net_flow_y
 
-            base_p = p_start if p_start > 0 else (nis_arr[0] if nis_arr else 0.0)
+            base_p = p_start if p_start > 0 else (raw_nis[0] if raw_nis else 0.0)
             yld_y = ((p_end - base_p) / base_p * 100.0) if (base_p > 0 and p_end > 0) else 0.0
             years_dict[y] = {"yield": yld_y, "profit": prof_y}
 
