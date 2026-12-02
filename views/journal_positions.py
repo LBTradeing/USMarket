@@ -951,6 +951,24 @@ def _open_new_trade_modal(df_market: pd.DataFrame) -> None:
     setup_choices = SETUP_OPTIONS if existing_setup in SETUP_OPTIONS else [existing_setup] + SETUP_OPTIONS
     chosen_setup = st.selectbox("תבנית טכנית (Setup)", setup_choices, index=setup_choices.index(existing_setup), key="jp_dlg_new_setup")
 
+    # <--- תוספת 1: תיבת סימון V + שדה עמלת קנייה (ברירת מחדל $1.50)
+    f_chk_col, f_val_col = st.columns([1.25, 1.0])
+    with f_chk_col:
+        has_buy_fee = st.checkbox("כלול עמלת קנייה", value=True, key="jp_dlg_new_has_fee")
+    with f_val_col:
+        buy_fee_in = st.number_input(
+            "עמלת קנייה ($)",
+            min_value=0.0,
+            value=1.50,
+            step=0.25,
+            format="%.2f",
+            disabled=not has_buy_fee,
+            label_visibility="collapsed",
+            key="jp_dlg_new_fee",
+        )
+    actual_buy_fee = round(float(buy_fee_in), 2) if has_buy_fee else 0.0
+    # ---> סוף תוספת 1
+
     invested_total = round(qty * buy_price, 2)
     _html(
         f'<div style="background:rgba(16,185,129,0.10); border:1px solid rgba(16,185,129,0.35); border-radius:12px; '
@@ -1005,6 +1023,7 @@ def _open_new_trade_modal(df_market: pd.DataFrame) -> None:
                 "entry_price": round(float(buy_price), 4),
                 "quantity": round(float(qty), 4),
                 "purchase_amount": invested_total,
+                "fees": actual_buy_fee,  # <--- תוספת 2: שמירת העמלה בעסקה
                 "stop_loss": round(float(sl_in), 4) if sl_in > 0 else None,
                 "take_profit": round(float(tp_in), 4) if tp_in > 0 else None,
                 "setup_pattern": clean_setup_val,
@@ -1022,7 +1041,6 @@ def _open_new_trade_modal(df_market: pd.DataFrame) -> None:
             _clear_all_caches()
         st.success(f"עסקה ב-{clean_ticker} נפתחה בהצלחה!")
         st.rerun()
-
 
 # === [SEC-04: DEEP DIVE & FULL TRADE MANAGEMENT LARGE MODAL (1:1 PROTOTYPE C82)] ===
 def _safe_update_trade(trade_id: int, update_dict: dict, existing_cols: set[str]) -> None:
