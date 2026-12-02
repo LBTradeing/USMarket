@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
@@ -15,99 +16,82 @@ HEADERS = {
 }
 
 
-def inspect_page(url: str, fund_id: str) -> dict:
-    """מושך דף HTML ומחפש חסימות, תאריכים ושערי קרן."""
+def get_soup(session: requests.Session, url: str) -> tuple[BeautifulSoup, str]:
+    resp = session.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
+    resp.raise_for_status()
+    if resp.apparent_encoding and resp.apparent_encoding.lower() in ("windows-1255", "iso-8859-8"):
+        resp.encoding = resp.apparent_encoding
+    return BeautifulSoup(resp.text, "html.parser"), resp.url
+
+
+def inspect_globes_fund(fund_id: str):
+    session = requests.Session()
+    search_url = f"https://www.globes.co.il/portal/search.aspx?search={fund_id}"
+    print(f"\n=== גלובס: קרן {fund_id} ===")
+
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
-        if resp.status_code != 200:
-            return {
-                "ok": False,
-                "error": f"HTTP {resp.status_code}",
-                "final_url": resp.url,
-            }
-
-        # טיפול בקידוד עברי ישן אם קיים
-        if resp.apparent_encoding and resp.apparent_encoding.lower() in ("windows-1255", "iso-8859-8"):
-            resp.encoding = resp.apparent_encoding
-
-        html = resp.text
-        if "Just a moment..." in html or "cf-browser-verification" in html:
-            return {
-                "ok": False,
-                "error": "Blocked by Cloudflare challenge",
-                "final_url": resp.url,
-            }
-
-        soup = BeautifulSoup(html, "html.parser")
-        title = soup.title.get_text(strip=True) if soup.title else "No title"
-        text = soup.get_text("\n", strip=True)
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
-
-        has_fund_id = fund_id in html
-        price_snippets = []
-        dates_found = []
-
-        keywords = ["שער קנייה", "שער פדיון", "מחיר קנייה", "מחיר פדיון", "שער", "נכון ל", "עדכון", "אגורות"]
-        for i, line in enumerate(lines):
-            if any(k in line for k in keywords):
-                context = " | ".join(lines[max(0, i - 1): min(len(lines), i + 3)])
-                if context not in price_snippets:
-                    price_snippets.append(context)
-            for dm in re.findall(r"\b\d{2}[./]\d{2}[./]\d{2,4}\b", line):
-                if dm not in dates_found:
-                    dates_found.append(dm)
-
-        return {
-            "ok": True,
-            "final_url": resp.url,
-            "title": title,
-            "fund_id_in_page": has_fund_id,
-            "dates": dates_found[:6],
-            "snippets": price_snippets[:6],
-        }
+        soup, final_url = get_soup(session, search_url)
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        print(f"  [FAILED] Search request error: {e}")
+        return
 
+    # 1. איתור קישורים רלוונטיים בדף החיפוש
+    candidate_links = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        text = a.get_text(" ", strip=True)
+        if "instrument" in href.lower() or "feeder" in href.lower() or fund_id in text or fund_id in href:
+            full_url = urljoin(final_url, href)
+            if full_url not in [c[0] for c in candidate_links]:
+                candidate_links.append((full_url, text))
 
-def test_globes(fund_id: str):
-    print(f"  [Globes] בודק קרן {fund_id}...")
-    candidate_urls = [
-        f"https://www.globes.co.il/portal/instrument.aspx?instrumentid={fund_id}",
-        f"https://www.globes.co.il/portal/search.aspx?search={fund_id}",
-    ]
-    for url in candidate_urls:
-        res = inspect_page(url, fund_id)
-        if res.get("ok"):
-            print(f"    -> HTTP 200 | URL: {res['final_url']}")
-            print(f"       Title: {res['title']} | Fund ID found: {res['fund_id_in_page']}")
-            print(f"       Dates: {res['dates']}")
-            for s in res["snippets"]:
-                print(f"       * {s}")
-        else:
-            print(f"    -> FAILED ({url}): {res.get('error')}")
+    print(f"  קישורים שנמצאו בדף החיפוש ({len(candidate_links)}):")
+    for link_url, link_text in candidate_links[:8]:
+        print(f"    -> [{link_text}] {link_url}")
 
+    # 2. הצגת ההקשר סביב מספר הקרן בדף החיפוש
+    matches = soup.find_all(string=re.compile(re.escape(fund_id)))
+    print(f"  מופעים של {fund_id} בדף החיפוש: {len(matches)}")
+    for m in matches[:4]:
+        parent = m.parent
+        row_or_box = parent.find_parent(["tr", "div", "li", "script"]) or parent
+        snippet = " ".join(row_or_box.get_text(" ", strip=True).split())[:220]
+        print(f"    * <{row_or_box.name}>: {snippet}")
 
-def test_calcalist(fund_id: str):
-    print(f"  [Calcalist] בודק קרן {fund_id}...")
-    candidate_urls = [
-        f"https://www.calcalist.co.il/stocks/home/0,7340,L-4061-{fund_id},00.html",
-        f"https://www.calcalist.co.il/stocks/home/0,7340,L-3959-{fund_id},00.html",
-        f"https://www.calcalist.co.il/stocks/home/0,7340,L-3965-{fund_id},00.html",
-    ]
-    for url in candidate_urls:
-        res = inspect_page(url, fund_id)
-        if res.get("ok"):
-            print(f"    -> HTTP 200 | URL: {res['final_url']}")
-            print(f"       Title: {res['title']} | Fund ID found: {res['fund_id_in_page']}")
-            print(f"       Dates: {res['dates']}")
-            for s in res["snippets"]:
-                print(f"       * {s}")
-        else:
-            print(f"    -> FAILED ({url}): {res.get('error')}")
+    # 3. כניסה אוטומטית לדף הקרן הפנימי אם נמצא קישור instrument
+    instrument_urls = [u for u, _ in candidate_links if "instrument" in u.lower()]
+    if not instrument_urls:
+        print("  [!] לא נמצא קישור instrument ישיר בדף החיפוש.")
+        return
+
+    inst_url = instrument_urls[0]
+    print(f"\n  נכנס לדף הקרן: {inst_url}")
+    try:
+        inst_soup, inst_final = get_soup(session, inst_url)
+    except Exception as e:
+        print(f"  [FAILED] Instrument page error: {e}")
+        return
+
+    title = inst_soup.title.get_text(strip=True) if inst_soup.title else "No title"
+    text = inst_soup.get_text("\n", strip=True)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+    dates = []
+    for line in lines:
+        for dm in re.findall(r"\b\d{2}[./]\d{2}[./]\d{2,4}\b", line):
+            if dm not in dates:
+                dates.append(dm)
+
+    print(f"  Title: {title}")
+    print(f"  Final URL: {inst_final}")
+    print(f"  Dates found: {dates[:8]}")
+    print("  שורות רלוונטיות מדף הקרן:")
+    for i, line in enumerate(lines):
+        if any(k in line for k in ["קנייה", "פדיון", "שער", "עדכון", "תאריך", "שינוי", fund_id]):
+            ctx = " | ".join(lines[max(0, i - 1): min(len(lines), i + 3)])
+            print(f"    -> {ctx}")
 
 
 if __name__ == "__main__":
     for fid in TEST_FUNDS:
-        print(f"\n==================== קרן {fid} ====================")
-        test_globes(fid)
-        test_calcalist(fid)
+        inspect_globes_fund(fid)
