@@ -6,10 +6,25 @@ on:
     - cron: "30 20 * * 0-5"
   workflow_dispatch:
     inputs:
+      source:
+        description: "מקור משיכה (auto = דה מרקר ואז ביזפורטל)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - themarker
+          - bizportal
+          - sponser
+          - investing
+          - maya
+          - funder
+          - yahoo
       delete_date_before_fetch:
-        description: "אופציונלי לבדיקה: תאריך למחיקה לפני משיכה (למשל 2026-11-26)"
+        description: "אופציונלי: תאריך למחיקה לפני משיכה (למשל 2026-12-02)"
         required: false
         default: ""
+        type: string
 
 jobs:
   update-prices:
@@ -30,5 +45,6 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_ANON_KEY }}
+          FETCH_SOURCE: ${{ github.event.inputs.source || 'auto' }}
           DELETE_TEST_DATE: ${{ github.event.inputs.delete_date_before_fetch }}
         run: python il_price_fetcher.py
