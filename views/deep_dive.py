@@ -465,7 +465,20 @@ def _dialog_open_trade_from_deep_dive(
     with c2:
         entry_dt = st.date_input("תאריך כניסה", value=date.today(), key=f"dd_dlg_dt_{sym}")
     with c3:
-        fees_val = st.number_input("עמלת קנייה ($)", min_value=0.0, value=0.0, step=0.5, key=f"dd_dlg_fees_{sym}")
+        # <--- תוספת: תיבת סימון V + עמלת קנייה $1.50 כברירת מחדל
+        has_dd_fee = st.checkbox("כלול עמלת קנייה", value=True, key=f"dd_dlg_has_fee_{sym}")
+        fees_raw = st.number_input(
+            "עמלת קנייה ($)",
+            min_value=0.0,
+            value=1.50,
+            step=0.25,
+            format="%.2f",
+            disabled=not has_dd_fee,
+            label_visibility="collapsed",
+            key=f"dd_dlg_fees_{sym}",
+        )
+        fees_val = round(float(fees_raw), 2) if has_dd_fee else 0.0
+        # ---> סוף תוספת
 
     p1, p2, p3, p4 = st.columns(4)
     with p1:
@@ -565,7 +578,6 @@ def _dialog_open_trade_from_deep_dive(
         insert_trade(payload)
         st.success(f"העסקה ב-{sym} נפתחה ונשמרה ביומן המסחר!")
         st.rerun()
-
 
 # === [SEC-05: TOP HEADER CARD (IDENTITY, PRICE, SIGNAL & SUMMARY)] ===
 def render_top_header_card(row: pd.Series) -> None:
