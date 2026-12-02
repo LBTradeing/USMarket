@@ -1,0 +1,53 @@
+name: Manual IL Fund Prices Update (Select Source)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "בחר מקור למשיכת השערים ועדכון הטבלה"
+        required: true
+        default: "bizportal"
+        type: choice
+        options:
+          - bizportal
+          - themarker
+          - auto
+          - sponser
+          - investing
+          - maya
+          - funder
+          - yahoo
+      target_date:
+        description: "אופציונלי: תאריך יעד לשמירה בפורמט YYYY-MM-DD (השאר ריק לתאריך היום)"
+        required: false
+        default: ""
+        type: string
+      delete_date_before_fetch:
+        description: "אופציונלי: תאריך למחיקה מהטבלה לפני המשיכה (למשל 2026-12-02)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  manual-update-prices:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install supabase requests
+
+      - name: Fetch from selected source and update Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY || secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_ANON_KEY }}
+          FETCH_SOURCE: ${{ github.event.inputs.source }}
+          TARGET_FETCH_DATE: ${{ github.event.inputs.target_date }}
+          DELETE_TEST_DATE: ${{ github.event.inputs.delete_date_before_fetch }}
+        run: python il_price_fetcher.py
