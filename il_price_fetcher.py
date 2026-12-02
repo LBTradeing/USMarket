@@ -1,8 +1,9 @@
+import html
 import os
 import re
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import requests
@@ -13,7 +14,7 @@ ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
     "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7",
 }
@@ -84,25 +85,67 @@ def _is_valid_price(
     return True
 
 
+def _fetch_from_themarker(
+    fund_id: str,
+    session: requests.Session,
+    isin: Optional[str] = None,
+) -> Optional[Tuple[float, str]]:
+    """מקור 1 (ראשי): דף הקרן באתר TheMarker Finance."""
+    candidate_urls = [
+        f"https://finance.themarker.com/mtf/{fund_id}",
+        f"https://finance.themarker.com/etf/{fund_id}",
+    ]
+    patterns = [
+        r"מחיר\s*קנייה\s*\|\s*([0-9]{1,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)",
+        r"מחיר\s*פדיון\s*\|\s*([0-9]{1,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)",
+        r"שער\s*\|\s*([0-9]{1,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)\s*\|\s*%\s*שינוי",
+    ]
+
+    for url in candidate_urls:
+        try:
+            resp = session.get(url, headers=BROWSER_HEADERS, timeout=12, allow_redirects=True)
+            if resp.status_code != 200:
+                continue
+
+            cleaned = re.sub(
+                r"<(script|style)[^>]*>.*?</\1>",
+                " ",
+                resp.text,
+                flags=re.DOTALL | re.IGNORECASE,
+            )
+            text = html.unescape(re.sub(r"<[^>]+>", "\n", cleaned))
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            joined = " | ".join(lines)
+
+            for pat in patterns:
+                m = re.search(pat, joined)
+                if m:
+                    return float(m.group(1).replace(",", "")), "themarker"
+        except Exception:
+            continue
+
+    return None
+
+
 def _fetch_from_bizportal(
     fund_id: str,
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 1 (ראשי): דף הקרן באתר ביזפורטל."""
+    """מקור 2: דף הקרן באתר ביזפורטל."""
     section = "tradedfunds" if fund_id.startswith("11") else "mutualfunds"
     url = f"https://www.bizportal.co.il/{section}/quote/generalview/{fund_id}"
     resp = session.get(url, headers=BROWSER_HEADERS, timeout=10)
     if resp.status_code != 200:
         return None
 
-    html = resp.text
+    html_text = resp.text
     patterns = [
         r'class=["\']num["\'][^>]*>\s*([0-9]{2,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)\s*<',
         r'(?:מחיר\s*קנייה|שער\s*בסיס|שער\s*אחרון)[^0-9]{0,60}(?<!\d)([0-9]{2,4}(?:\.[0-9]{1,4})?)(?!\d)',
     ]
     for pat in patterns:
-        m = re.search(pat, html)
+        m = re.search(pat, html_text)
         if m:
             return float(m.group(1).replace(",", "")), "bizportal"
 
@@ -114,7 +157,7 @@ def _fetch_from_sponser(
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 2: דף הקרן/נייר באתר ספונסר (sponser.co.il)."""
+    """מקור 3: דף הקרן/נייר באתר ספונסר (sponser.co.il)."""
     candidate_urls = [
         f"https://www.sponser.co.il/Fund.aspx?Id={fund_id}",
         f"https://www.sponser.co.il/Paper.aspx?Id={fund_id}",
@@ -129,9 +172,9 @@ def _fetch_from_sponser(
             resp = session.get(url, headers=BROWSER_HEADERS, timeout=6)
             if resp.status_code != 200:
                 continue
-            html = resp.text
+            html_text = resp.text
             for pat in patterns:
-                m = re.search(pat, html)
+                m = re.search(pat, html_text)
                 if m:
                     return float(m.group(1).replace(",", "")), "sponser"
         except Exception:
@@ -145,7 +188,7 @@ def _fetch_from_investing(
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 3: Investing.com (איתור הדף לפי ISIN או מספר נייר וחילוץ השער האחרון)."""
+    """מקור 4: Investing.com (איתור הדף לפי ISIN או מספר נייר וחילוץ השער האחרון)."""
     search_terms = [t for t in [isin, fund_id] if t]
     quote_path: Optional[str] = None
 
@@ -179,14 +222,14 @@ def _fetch_from_investing(
     if p_resp.status_code != 200:
         return None
 
-    html = p_resp.text
+    html_text = p_resp.text
     patterns = [
         r'data-test=["\']instrument-price-last["\'][^>]*>\s*([0-9]{1,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)\s*<',
         r'id=["\']last_last["\'][^>]*>\s*([0-9]{1,4}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?)\s*<',
         r'"last"\s*:\s*([0-9]+(?:\.[0-9]+)?)',
     ]
     for pat in patterns:
-        m = re.search(pat, html)
+        m = re.search(pat, html_text)
         if m:
             return float(m.group(1).replace(",", "")), "investing"
 
@@ -198,7 +241,7 @@ def _fetch_from_maya(
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 4: API של מאיה (הבורסה לניירות ערך בתל אביב)."""
+    """מקור 5: API של מאיה (הבורסה לניירות ערך בתל אביב)."""
     url = f"https://mayaapi.tase.co.il/api/fund/details?fundId={fund_id}"
     headers = {
         **BROWSER_HEADERS,
@@ -234,19 +277,19 @@ def _fetch_from_funder(
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 5: דף הקרן באתר Funder."""
+    """מקור 6: דף הקרן באתר Funder."""
     url = f"https://www.funder.co.il/fund/{fund_id}"
     resp = session.get(url, headers=BROWSER_HEADERS, timeout=4)
     if resp.status_code != 200:
         return None
 
-    html = resp.text
+    html_text = resp.text
     patterns = [
         r'"(?:buyPrice|PurchasePrice|redemptionPrice|RedemptionPrice)"\s*:\s*([0-9]+(?:\.[0-9]+)?)',
         r'מחיר\s*(?:קנייה|פדיון)[^0-9]{0,60}(?<!\d)([0-9]{2,4}(?:\.[0-9]{1,4})?)(?!\d)',
     ]
     for pat in patterns:
-        m = re.search(pat, html)
+        m = re.search(pat, html_text)
         if m:
             return float(m.group(1)), "funder"
 
@@ -258,7 +301,7 @@ def _fetch_from_yahoo(
     session: requests.Session,
     isin: Optional[str] = None,
 ) -> Optional[Tuple[float, str]]:
-    """מקור 6: Yahoo Finance (רלוונטי בעיקר לקרנות סל סחירות עם סיומת .TA)."""
+    """מקור 7: Yahoo Finance (רלוונטי בעיקר לקרנות סל סחירות עם סיומת .TA)."""
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{fund_id}.TA?range=5d&interval=1d"
     resp = session.get(url, headers=BROWSER_HEADERS, timeout=6)
     if resp.status_code != 200:
@@ -282,27 +325,60 @@ def _fetch_from_yahoo(
     return None
 
 
+# רישום כל המקורות הזמינים במערכת (להוספת מקור עתידי: הוסף פונקציה למעלה ורשום כאן)
+SOURCES_REGISTRY: Dict[str, Callable[..., Optional[Tuple[float, str]]]] = {
+    "themarker": _fetch_from_themarker,
+    "bizportal": _fetch_from_bizportal,
+    "sponser": _fetch_from_sponser,
+    "investing": _fetch_from_investing,
+    "maya": _fetch_from_maya,
+    "funder": _fetch_from_funder,
+    "yahoo": _fetch_from_yahoo,
+}
+
+# סדר עדיפויות ברירת מחדל: TheMarker ראשון, אחריו Bizportal, ואז שאר מקורות הגיבוי
+DEFAULT_SOURCE_ORDER: List[str] = [
+    "themarker",
+    "bizportal",
+    "sponser",
+    "investing",
+    "maya",
+    "funder",
+    "yahoo",
+]
+
+
+def resolve_sources_list(source_spec: Optional[str] = None) -> List[str]:
+    """ממיר מחרוזת מקור (כמו 'auto' או 'bizportal' או 'bizportal,themarker') לרשימת מפתחות תקינים."""
+    if not source_spec or source_spec.strip().lower() in ("auto", "default", "all"):
+        return list(DEFAULT_SOURCE_ORDER)
+
+    requested = [s.strip().lower() for s in source_spec.split(",") if s.strip()]
+    valid = [s for s in requested if s in SOURCES_REGISTRY]
+    if not valid:
+        raise ValueError(
+            f"מקור לא מוכר: '{source_spec}'. המקורות הזמינים: {', '.join(SOURCES_REGISTRY.keys())}"
+        )
+    return valid
+
+
 def fetch_single_fund_quote(
     fund_id: str,
     target_date: str,
     last_known_price: Optional[float] = None,
     isin: Optional[str] = None,
     session: Optional[requests.Session] = None,
+    sources_order: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """מנסה למשוך את השער העדכני לקרן בודדת לפי סדר עדיפויות ושומר תחת target_date."""
+    """מנסה למשוך את השער העדכני לקרן בודדת לפי סדר העדיפויות המבוקש ושומר תחת target_date."""
     own_session = session is None
     sess = session or requests.Session()
 
-    sources = [
-        _fetch_from_bizportal,
-        _fetch_from_sponser,
-        _fetch_from_investing,
-        _fetch_from_maya,
-        _fetch_from_funder,
-        _fetch_from_yahoo,
-    ]
+    active_keys = sources_order if sources_order else DEFAULT_SOURCE_ORDER
+    fetchers = [SOURCES_REGISTRY[k] for k in active_keys if k in SOURCES_REGISTRY]
+
     try:
-        for fetcher in sources:
+        for fetcher in fetchers:
             try:
                 res = fetcher(fund_id, sess, isin=isin)
                 if res:
@@ -324,7 +400,7 @@ def fetch_single_fund_quote(
 
 
 def delete_prices_for_date(target_date: str, supabase: Optional[Client] = None) -> None:
-    """מוחק שערים של תאריך מסוים (שימושי לבדיקות)."""
+    """מוחק שערים של תאריך מסוים (שימושי לבדיקות או איפוס יום מסחר)."""
     client = supabase or get_supabase_client()
     client.table("il_fund_prices").delete().eq("price_date", target_date).execute()
     print(f"נמחקו רשומות שערים עבור תאריך {target_date}.")
@@ -401,14 +477,16 @@ def sync_all_active_fund_prices(
     supabase: Optional[Client] = None,
     target_date: Optional[str] = None,
     include_cpi: bool = True,
+    sources_order: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     מושך שער עדכני לכל הקרנות הפעילות (is_active = True) ושומר ב-il_fund_prices
-    רק אם השער השתנה לעומת השער האחרון השמור (כדי למנוע כפילויות שמאפסות שינוי יומי),
-    ובמקביל מעדכן את מדד המחירים לצרכן החודשי מהלמ"ס.
+    רק אם השער השתנה לעומת השער האחרון שלפני run_date (כדי למנוע כפילויות שמאפסות שינוי יומי,
+    תוך דריסת רשומה קיימת של run_date במידה והתקבל שער מעודכן יותר).
     """
     client = supabase or get_supabase_client()
     run_date = target_date or datetime.now(ISRAEL_TZ).date().isoformat()
+    active_sources = sources_order if sources_order else DEFAULT_SOURCE_ORDER
 
     funds_resp = client.table("il_funds").select("fund_id, name, isin").eq("is_active", True).execute()
     active_funds = funds_resp.data or []
@@ -422,6 +500,7 @@ def sync_all_active_fund_prices(
             "details": [],
             "cpi_synced": 0,
             "target_date": run_date,
+            "sources_used": active_sources,
             "timestamp": datetime.now(ISRAEL_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -478,11 +557,12 @@ def sync_all_active_fund_prices(
                 last_known_price=prev_price,
                 isin=fisin,
                 session=sess,
+                sources_order=active_sources,
             )
             if quote:
                 fetched_price = float(quote["price_agorot"])
                 if prev_price is not None and abs(fetched_price - prev_price) < 0.0001:
-                    # השער בבורסה טרם השתנה לעומת יום המסחר האחרון — לא שומרים שורה כפולה להיום
+                    # השער במקור שנבחר זהה ליום המסחר האחרון — לא שומרים שורה כפולה
                     unchanged_count += 1
                     if fid in existing_today_prices and abs(existing_today_prices[fid] - prev_price) < 0.0001:
                         client.table("il_fund_prices").delete().eq("fund_id", fid).eq("price_date", run_date).execute()
@@ -518,6 +598,7 @@ def sync_all_active_fund_prices(
         "details": details,
         "cpi_synced": cpi_count,
         "target_date": run_date,
+        "sources_used": active_sources,
         "timestamp": datetime.now(ISRAEL_TZ).strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -529,8 +610,17 @@ if __name__ == "__main__":
     if delete_date:
         delete_prices_for_date(delete_date, supabase=client)
 
-    print("מתחיל סנכרון שערי קרנות ישראליות ומדד המחירים לצרכן...")
-    summary = sync_all_active_fund_prices(supabase=client, include_cpi=True)
+    source_env = os.environ.get("FETCH_SOURCE", "auto").strip()
+    target_date_env = os.environ.get("TARGET_FETCH_DATE", "").strip() or None
+    chosen_sources = resolve_sources_list(source_env)
+
+    print(f"מתחיל סנכרון שערי קרנות ישראליות (מקורות פעילים: {', '.join(chosen_sources)})...")
+    summary = sync_all_active_fund_prices(
+        supabase=client,
+        target_date=target_date_env,
+        include_cpi=True,
+        sources_order=chosen_sources,
+    )
     print(
         f"עודכנו {summary['updated_count']} מתוך {summary['total_active']} קרנות "
         f"(ללא שינוי: {summary['unchanged_count']}) "
@@ -545,4 +635,4 @@ if __name__ == "__main__":
                 f"(זהה לשער מ-{item['price_date']}) | מקור: {item['source']}"
             )
         else:
-            print(f"  [FAIL] {item['fund_id']} ({item['name']}): לא נמצא שער תקין באף מקור")
+            print(f"  [FAIL] {item['fund_id']} ({item['name']}): לא נמצא שער תקין במקורות שנבחרו")
