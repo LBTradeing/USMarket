@@ -337,7 +337,30 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
                         מומלץ: <strong style="color:#38BDF8; direction:ltr; unicode-bidi:isolate;">{res["rec_shares"]:.2f}</strong>
                         (מדויק: <span style="direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</span>)
                         &nbsp;•&nbsp;
-                        שווי פוזיציה: <strong style="color:#F8FAFC;
+                        שווי פוזיציה: <strong style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["pos_usd"]:,.2f}</strong>
+                        {budget_note}
+                    </div>
+                </div>
+                {atr_sl_html}
+            </div>
+            <div class="tc-metrics-3">
+                <div class="tc-m-tile">
+                    <div style="font-size:0.73rem; color:#94A3B8;">סיכון כולל ב-SL ({res["active_shares"]:.2f} מניות)</div>
+                    <div style="font-size:0.98rem; font-weight:800; color:#F87171; margin-top:2px; direction:ltr; unicode-bidi:isolate;">-${res["actual_risk_usd"]:,.2f} ({res["sl_pct"]:.2f}%)</div>
+                </div>
+                <div class="tc-m-tile">
+                    <div style="font-size:0.73rem; color:#94A3B8;">רווח צפוי ב-TP ({res["active_shares"]:.2f} מניות)</div>
+                    <div style="font-size:0.98rem; font-weight:800; color:#34D399; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{tp_block}</div>
+                </div>
+                <div class="tc-m-tile">
+                    <div style="font-size:0.73rem; color:#94A3B8;">יחס סיכוי / סיכון (R:R)</div>
+                    <div style="font-size:1.02rem; font-weight:800; color:{rr_color}; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{rr_str}</div>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 # === [SEC-02: TOP CONTROL BAR (LIVE MODE, TRADE CALC, NEW STOCKS SYNC)] ===
 def render_top_controls(all_symbols: list[str], df_market: pd.DataFrame) -> tuple[bool, int]:
