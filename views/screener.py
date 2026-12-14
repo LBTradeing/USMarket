@@ -12,6 +12,11 @@ from db import (
 from ui_theme import render_logo_html, format_pct_color
 
 
+def _reset_dlg_qty(target_shares: float) -> None:
+    """Resets trade calculator share quantity before widget instantiation."""
+    st.session_state["sc_dlg_qty"] = float(target_shares)
+
+
 def _reset_all_filters() -> None:
     """Resets all screener filter widgets in session_state cleanly."""
     st.session_state["flt_search"] = ""
@@ -260,14 +265,14 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
     with q_col2:
         st.markdown("<div style='height:27px;'></div>", unsafe_allow_html=True)
         is_custom_qty = abs(qty_in - rec_shares) >= 0.01
-        if st.button(
+        st.button(
             f"איפוס למומלץ ({rec_shares:.2f})",
+            on_click=_reset_dlg_qty,
+            args=(float(rec_shares),),
             use_container_width=True,
             disabled=not is_custom_qty,
             key="sc_dlg_reset_qty",
-        ):
-            st.session_state["sc_dlg_qty"] = float(rec_shares)
-            st.rerun()
+        )
 
     res = _calc_quarter_share_plan(risk_in, ep_in, sl_in, tp_in, atr_in, custom_shares=qty_in)
 
@@ -324,43 +329,43 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
         else ""
     )
 
-    st.markdown(
-        f"""
-        <div class="tc-hero-card">
-            <div class="tc-hero-top">
-                <div class="tc-shares-box">
-                    <div style="font-size:0.78rem; color:#94A3B8; font-weight:600;">{qty_title}</div>
-                    <div style="font-size:2.1rem; font-weight:900; color:{qty_color}; line-height:1.1; margin:3px 0; direction:ltr; text-align:right; unicode-bidi:isolate;">
-                        {res["active_shares"]:.2f} <span style="font-size:0.95rem; font-weight:700; color:#CBD5E1;">מניות</span>
-                    </div>
-                    <div style="font-size:0.75rem; color:#94A3B8;">
-                        מומלץ: <strong style="color:#38BDF8; direction:ltr; unicode-bidi:isolate;">{res["rec_shares"]:.2f}</strong>
-                        (מדויק: <span style="direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</span>)
-                        &nbsp;•&nbsp;
-                        שווי פוזיציה: <strong style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["pos_usd"]:,.2f}</strong>
-                        {budget_note}
-                    </div>
-                </div>
-                {atr_sl_html}
-            </div>
-            <div class="tc-metrics-3">
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">סיכון כולל ב-SL ({res["active_shares"]:.2f} מניות)</div>
-                    <div style="font-size:0.98rem; font-weight:800; color:#F87171; margin-top:2px; direction:ltr; unicode-bidi:isolate;">-${res["actual_risk_usd"]:,.2f} ({res["sl_pct"]:.2f}%)</div>
-                </div>
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">רווח צפוי ב-TP ({res["active_shares"]:.2f} מניות)</div>
-                    <div style="font-size:0.98rem; font-weight:800; color:#34D399; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{tp_block}</div>
-                </div>
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">יחס סיכוי / סיכון (R:R)</div>
-                    <div style="font-size:1.02rem; font-weight:800; color:{rr_color}; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{rr_str}</div>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    hero_html = "".join(
+        [
+            '<div class="tc-hero-card">',
+            '<div class="tc-hero-top">',
+            '<div class="tc-shares-box">',
+            f'<div style="font-size:0.78rem; color:#94A3B8; font-weight:600;">{qty_title}</div>',
+            f'<div style="font-size:2.1rem; font-weight:900; color:{qty_color}; line-height:1.1; margin:3px 0; direction:ltr; text-align:right; unicode-bidi:isolate;">',
+            f'{res["active_shares"]:.2f} <span style="font-size:0.95rem; font-weight:700; color:#CBD5E1;">מניות</span>',
+            '</div>',
+            '<div style="font-size:0.75rem; color:#94A3B8;">',
+            f'מומלץ: <strong style="color:#38BDF8; direction:ltr; unicode-bidi:isolate;">{res["rec_shares"]:.2f}</strong> ',
+            f'(מדויק: <span style="direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</span>) ',
+            '&nbsp;•&nbsp; ',
+            f'שווי פוזיציה: <strong style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["pos_usd"]:,.2f}</strong>',
+            budget_note,
+            '</div>',
+            '</div>',
+            atr_sl_html,
+            '</div>',
+            '<div class="tc-metrics-3">',
+            '<div class="tc-m-tile">',
+            f'<div style="font-size:0.73rem; color:#94A3B8;">סיכון כולל ב-SL ({res["active_shares"]:.2f} מניות)</div>',
+            f'<div style="font-size:0.98rem; font-weight:800; color:#F87171; margin-top:2px; direction:ltr; unicode-bidi:isolate;">-${res["actual_risk_usd"]:,.2f} ({res["sl_pct"]:.2f}%)</div>',
+            '</div>',
+            '<div class="tc-m-tile">',
+            f'<div style="font-size:0.73rem; color:#94A3B8;">רווח צפוי ב-TP ({res["active_shares"]:.2f} מניות)</div>',
+            f'<div style="font-size:0.98rem; font-weight:800; color:#34D399; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{tp_block}</div>',
+            '</div>',
+            '<div class="tc-m-tile">',
+            '<div style="font-size:0.73rem; color:#94A3B8;">יחס סיכוי / סיכון (R:R)</div>',
+            f'<div style="font-size:1.02rem; font-weight:800; color:{rr_color}; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{rr_str}</div>',
+            '</div>',
+            '</div>',
+            '</div>',
+        ]
     )
+    st.markdown(hero_html, unsafe_allow_html=True)
 
 # === [SEC-02: TOP CONTROL BAR (LIVE MODE, TRADE CALC, NEW STOCKS SYNC)] ===
 def render_top_controls(all_symbols: list[str], df_market: pd.DataFrame) -> tuple[bool, int]:
