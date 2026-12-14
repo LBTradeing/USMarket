@@ -32,55 +32,46 @@ def _reset_all_filters() -> None:
 
 
 # === [SEC-01B: QUARTER-SHARE (0.25 STEP) TRADE CALCULATOR MODAL] ===
-ATR_MULTIPLIERS = [round(1.10 + 0.05 * i, 2) for i in range(10)]  # 1.10 -> 1.55
-
-
 def _calc_quarter_share_plan(
     risk_budget: float,
     entry_price: float,
     stop_loss: float,
     take_profit: float,
     atr_val: float = 0.0,
+    custom_shares: float | None = None,
 ) -> dict:
-    """Calculates share size rounded strictly to 0.25 increments plus ATR multiples."""
+    """Calculates recommended 0.25-step share size and P&L for active share quantity."""
     risk_per_share = entry_price - stop_loss
     reward_per_share = take_profit - entry_price
     if risk_budget <= 0 or entry_price <= 0 or stop_loss <= 0 or risk_per_share <= 0:
         return {"valid": False}
 
     raw_shares = risk_budget / risk_per_share
-    shares_025 = max(0.25, round(raw_shares * 4.0) / 4.0)
-    actual_risk_usd = shares_025 * risk_per_share
-    pos_usd = shares_025 * entry_price
+    rec_shares = max(0.25, round(raw_shares * 4.0) / 4.0)
+    active_shares = float(custom_shares) if (custom_shares is not None and custom_shares > 0) else rec_shares
+
+    actual_risk_usd = active_shares * risk_per_share
+    pos_usd = active_shares * entry_price
     sl_pct = ((stop_loss - entry_price) / entry_price) * 100.0
+    risk_diff_usd = actual_risk_usd - risk_budget
 
     has_tp = take_profit > entry_price and reward_per_share > 0
-    actual_reward_usd = (shares_025 * reward_per_share) if has_tp else None
+    actual_reward_usd = (active_shares * reward_per_share) if has_tp else None
     rr_ratio = (reward_per_share / risk_per_share) if has_tp else None
     tp_pct = (((take_profit - entry_price) / entry_price) * 100.0) if has_tp else None
 
     has_atr = atr_val > 0
     sl_atr_mult = (risk_per_share / atr_val) if has_atr else None
-    atr_table = (
-        [
-            {
-                "mult": m,
-                "atr_usd": round(atr_val * m, 2),
-                "sl_price": round(max(0.01, entry_price - (atr_val * m)), 2),
-            }
-            for m in ATR_MULTIPLIERS
-        ]
-        if has_atr
-        else []
-    )
 
     return {
         "valid": True,
-        "shares": shares_025,
+        "rec_shares": rec_shares,
+        "active_shares": active_shares,
         "raw_shares": raw_shares,
         "risk_per_share": risk_per_share,
         "reward_per_share": reward_per_share if has_tp else 0.0,
         "actual_risk_usd": actual_risk_usd,
+        "risk_diff_usd": risk_diff_usd,
         "actual_reward_usd": actual_reward_usd,
         "pos_usd": pos_usd,
         "rr_ratio": rr_ratio,
@@ -90,7 +81,6 @@ def _calc_quarter_share_plan(
         "has_atr": has_atr,
         "atr_val": atr_val,
         "sl_atr_mult": sl_atr_mult,
-        "atr_table": atr_table,
     }
 
 
@@ -103,7 +93,7 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
             background: #0B0F19 !important;
             border: 1px solid #1E293B !important;
             border-radius: 18px !important;
-            max-width: 630px !important;
+            max-width: 610px !important;
             width: 92vw !important;
             box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78) !important;
         }
@@ -114,7 +104,7 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
             background: linear-gradient(145deg, #101726 0%, #0B101B 100%);
             border: 1px solid #1E293B;
             border-radius: 14px;
-            padding: 14px 16px;
+            padding: 15px 16px;
             margin-top: 6px;
             direction: rtl;
         }
@@ -146,69 +136,18 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 8px;
-            margin-top: 11px;
+            margin-top: 12px;
         }
         .tc-m-tile {
             background: #0D121E;
             border: 1px solid #1A2336;
             border-radius: 10px;
-            padding: 8px 10px;
+            padding: 9px 10px;
             text-align: center;
-        }
-        .tc-atr-panel {
-            background: #0D121E;
-            border: 1px solid #1E2638;
-            border-radius: 14px;
-            padding: 12px 14px;
-            margin-top: 8px;
-            direction: rtl;
-        }
-        .tc-atr-hdr {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 9px;
-        }
-        .tc-atr-grid {
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 6px;
-            direction: ltr;
-        }
-        .tc-atr-cell {
-            background: #121827;
-            border: 1px solid #1E293B;
-            border-radius: 9px;
-            padding: 7px 5px;
-            text-align: center;
-            transition: border-color 0.15s ease;
-        }
-        .tc-atr-cell-active {
-            background: rgba(56, 189, 248, 0.12);
-            border: 1px solid rgba(56, 189, 248, 0.65);
-            box-shadow: 0 0 12px rgba(56, 189, 248, 0.14);
-        }
-        .tc-atr-mult {
-            font-size: 0.73rem;
-            font-weight: 800;
-            color: #38BDF8;
-            letter-spacing: 0.2px;
-        }
-        .tc-atr-usd {
-            font-size: 0.94rem;
-            font-weight: 800;
-            color: #F8FAFC;
-            margin: 2px 0 1px 0;
-        }
-        .tc-atr-sl {
-            font-size: 0.69rem;
-            font-weight: 600;
-            color: #94A3B8;
         }
         @media (max-width: 600px) {
             .tc-hero-top { flex-direction: column; }
             .tc-metrics-3 { grid-template-columns: 1fr; }
-            .tc-atr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
         </style>
         """,
@@ -245,6 +184,7 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
                 st.session_state["sc_dlg_ep"] = ep_def
                 st.session_state["sc_dlg_sl"] = round(max(0.01, ep_def - (1.25 * base_dist)), 2)
                 st.session_state["sc_dlg_tp"] = round(ep_def + (3.5 * base_dist), 2)
+                st.session_state.pop("sc_dlg_sizing_sig", None)
     elif sel_sym == "הזנה ידנית" and st.session_state.get("sc_dlg_last_sym") != "הזנה ידנית":
         st.session_state["sc_dlg_last_sym"] = "הזנה ידנית"
 
@@ -296,11 +236,40 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
             key="sc_dlg_risk",
         )
 
-    res = _calc_quarter_share_plan(risk_in, ep_in, sl_in, tp_in, atr_in)
-
-    if not res["valid"]:
+    base_res = _calc_quarter_share_plan(risk_in, ep_in, sl_in, tp_in, atr_in)
+    if not base_res["valid"]:
         st.warning("ודא ששער הכניסה גבוה מ-Stop Loss ושהערכים גדולים מ-0.")
         return
+
+    rec_shares = base_res["rec_shares"]
+    sizing_sig = (round(ep_in, 4), round(sl_in, 4), round(risk_in, 4))
+    if st.session_state.get("sc_dlg_sizing_sig") != sizing_sig:
+        st.session_state["sc_dlg_sizing_sig"] = sizing_sig
+        st.session_state["sc_dlg_qty"] = float(rec_shares)
+
+    q_col1, q_col2 = st.columns([1.45, 1.0])
+    with q_col1:
+        qty_in = st.number_input(
+            "כמות מניות בפועל (ניתן לשנות ידנית לחישוב רווח/הפסד)",
+            min_value=0.01,
+            value=float(st.session_state.get("sc_dlg_qty", rec_shares)),
+            step=0.25,
+            format="%.2f",
+            key="sc_dlg_qty",
+        )
+    with q_col2:
+        st.markdown("<div style='height:27px;'></div>", unsafe_allow_html=True)
+        is_custom_qty = abs(qty_in - rec_shares) >= 0.01
+        if st.button(
+            f"איפוס למומלץ ({rec_shares:.2f})",
+            use_container_width=True,
+            disabled=not is_custom_qty,
+            key="sc_dlg_reset_qty",
+        ):
+            st.session_state["sc_dlg_qty"] = float(rec_shares)
+            st.rerun()
+
+    res = _calc_quarter_share_plan(risk_in, ep_in, sl_in, tp_in, atr_in, custom_shares=qty_in)
 
     rr_str = f"1 : {res['rr_ratio']:.2f}" if res["has_tp"] else "--"
     rr_color = (
@@ -342,78 +311,33 @@ def _dialog_trade_calculator(df_market: pd.DataFrame) -> None:
             '</div>'
         )
 
+    qty_title = (
+        "כמות מניות שנבחרה לחישוב (מותאם אישית)"
+        if is_custom_qty
+        else "כמות מניות מומלצת לרכישה (קפיצות 0.25)"
+    )
+    qty_color = "#FBBF24" if is_custom_qty else "#38BDF8"
+    diff_sign = "+" if res["risk_diff_usd"] >= 0 else "-"
+    budget_note = (
+        f' &nbsp;•&nbsp; מול תקציב: <strong style="color:{"#F87171" if res["risk_diff_usd"] > 0.01 else "#34D399"}; direction:ltr; unicode-bidi:isolate;">{diff_sign}${abs(res["risk_diff_usd"]):,.2f}</strong>'
+        if is_custom_qty
+        else ""
+    )
+
     st.markdown(
         f"""
         <div class="tc-hero-card">
             <div class="tc-hero-top">
                 <div class="tc-shares-box">
-                    <div style="font-size:0.78rem; color:#94A3B8; font-weight:600;">כמות מניות מומלצת לרכישה (קפיצות 0.25)</div>
-                    <div style="font-size:2.1rem; font-weight:900; color:#38BDF8; line-height:1.1; margin:3px 0; direction:ltr; text-align:right; unicode-bidi:isolate;">
-                        {res["shares"]:.2f} <span style="font-size:0.95rem; font-weight:700; color:#CBD5E1;">מניות</span>
+                    <div style="font-size:0.78rem; color:#94A3B8; font-weight:600;">{qty_title}</div>
+                    <div style="font-size:2.1rem; font-weight:900; color:{qty_color}; line-height:1.1; margin:3px 0; direction:ltr; text-align:right; unicode-bidi:isolate;">
+                        {res["active_shares"]:.2f} <span style="font-size:0.95rem; font-weight:700; color:#CBD5E1;">מניות</span>
                     </div>
                     <div style="font-size:0.75rem; color:#94A3B8;">
-                        חישוב מדויק: <strong style="color:#CBD5E1; direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</strong>
+                        מומלץ: <strong style="color:#38BDF8; direction:ltr; unicode-bidi:isolate;">{res["rec_shares"]:.2f}</strong>
+                        (מדויק: <span style="direction:ltr; unicode-bidi:isolate;">{res["raw_shares"]:.2f}</span>)
                         &nbsp;•&nbsp;
-                        שווי פוזיציה: <strong style="color:#F8FAFC; direction:ltr; unicode-bidi:isolate;">${res["pos_usd"]:,.2f}</strong>
-                    </div>
-                </div>
-                {atr_sl_html}
-            </div>
-            <div class="tc-metrics-3">
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">סיכון כולל ב-SL</div>
-                    <div style="font-size:0.98rem; font-weight:800; color:#F87171; margin-top:2px; direction:ltr; unicode-bidi:isolate;">-${res["actual_risk_usd"]:,.2f} ({res["sl_pct"]:.2f}%)</div>
-                </div>
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">רווח צפוי ב-TP</div>
-                    <div style="font-size:0.98rem; font-weight:800; color:#34D399; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{tp_block}</div>
-                </div>
-                <div class="tc-m-tile">
-                    <div style="font-size:0.73rem; color:#94A3B8;">יחס סיכוי / סיכון (R:R)</div>
-                    <div style="font-size:1.02rem; font-weight:800; color:{rr_color}; margin-top:2px; direction:ltr; unicode-bidi:isolate;">{rr_str}</div>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if res["has_atr"]:
-        closest_mult = min(
-            ATR_MULTIPLIERS,
-            key=lambda m: abs(m - (res["sl_atr_mult"] or -999.0)),
-        )
-        is_close_match = (
-            res["sl_atr_mult"] is not None
-            and abs(closest_mult - res["sl_atr_mult"]) <= 0.03
-        )
-        cells_html = []
-        for item in res["atr_table"]:
-            active_cls = " tc-atr-cell-active" if (is_close_match and item["mult"] == closest_mult) else ""
-            cells_html.append(
-                f'<div class="tc-atr-cell{active_cls}">'
-                f'<div class="tc-atr-mult">{item["mult"]:.2f}x</div>'
-                f'<div class="tc-atr-usd">${item["atr_usd"]:,.2f}</div>'
-                f'<div class="tc-atr-sl">SL ${item["sl_price"]:,.2f}</div>'
-                f'</div>'
-            )
-        st.markdown(
-            f"""
-            <div class="tc-atr-panel">
-                <div class="tc-atr-hdr">
-                    <span style="font-size:0.83rem; font-weight:800; color:#E2E8F0;">מכפילי ATR לחישוב Stop Loss (1.10x – 1.55x)</span>
-                    <span style="font-size:0.74rem; color:#38BDF8; background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.28); padding:2px 9px; border-radius:999px; font-weight:700; direction:ltr; unicode-bidi:isolate;">
-                        ATR(14) = ${res["atr_val"]:,.2f}
-                    </span>
-                </div>
-                <div class="tc-atr-grid">
-                    {''.join(cells_html)}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
+                        שווי פוזיציה: <strong style="color:#F8FAFC;
 
 # === [SEC-02: TOP CONTROL BAR (LIVE MODE, TRADE CALC, NEW STOCKS SYNC)] ===
 def render_top_controls(all_symbols: list[str], df_market: pd.DataFrame) -> tuple[bool, int]:
