@@ -414,39 +414,45 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
         except Exception:
             pass
 
-    # 3. Yahoo Finance 3y candles (with 1 fast retry on transient rate-limit)
+  # 3. Yahoo Finance 3y candles (with MultiIndex level 0/1 support & Ticker.history fallback)
     yf_sym = clean_sym.replace(".", "-")
     df = pd.DataFrame()
     for attempt in (1, 2):
         try:
-            raw_df = yf.download(yf_sym, period="3y", interval="1d", auto_adjust=False, progress=False)
-            if isinstance(raw_df.columns, pd.MultiIndex):
-                raw_df = (
-                    raw_df.xs(yf_sym, axis=1, level=0)
-                    if yf_sym in raw_df.columns.get_level_values(0)
-                    else pd.DataFrame()
-                )
+            raw_df = yf.download(
+                yf_sym,
+                period="3y",
+                interval="1d",
+                auto_adjust=False,
+                progress=False,
+                group_by="ticker",
+            )
             if raw_df is not None and not raw_df.empty:
-                df = raw_df
+                if isinstance(raw_df.columns, pd.MultiIndex):
+                    lv0 = raw_df.columns.get_level_values(0)
+                    lv1 = raw_df.columns.get_level_values(1)
+                    if yf_sym in lv0:
+                        raw_df = raw_df.xs(yf_sym, axis=1, level=0)
+                    elif yf_sym in lv1:
+                        raw_df = raw_df.xs(yf_sym, axis=1, level=1)
+                    else:
+                        raw_df = pd.DataFrame()
+                if not raw_df.empty:
+                    df = raw_df
+                    break
+        except Exception:
+            pass
+
+        try:
+            t_df = yf.Ticker(yf_sym).history(period="3y", interval="1d", auto_adjust=False)
+            if t_df is not None and not t_df.empty:
+                df = t_df
                 break
         except Exception:
             pass
+
         if attempt == 1:
             time.sleep(2.5)
-
-    if df is None or df.empty:
-        return False, "error", f"לא נמצאו נתוני מסחר עבור {sym} (ייתכן שהסימול שגוי או ש-Yahoo עמוס כרגע)."
-
-    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"]).sort_index()
-    df.index = pd.to_datetime(df.index).tz_localize(None)
-    closes = df["Close"].astype(float)
-    highs = df["High"].astype(float)
-    lows = df["Low"].astype(float)
-    vols = df["Volume"].astype(float)
-
-    price = _clean_num(tv_row.get("close"), 2) or _clean_num(closes.iloc[-1], 2)
-    if not price or price <= 0:
-        return False, "error", f"מחיר לא תקין עבור {sym}"
 
     # 4. BackOffice profile & Gemini AI enrichment
     existing_prof_resp = sb.table("company_profiles").select("*").eq("symbol", sym).execute()
