@@ -609,15 +609,16 @@ def render_logo_html(symbol: str, logo_url: str | None = None, size: int = 38) -
     initials = clean_sym[:2] if len(clean_sym) >= 2 else clean_sym
 
     candidates: list[str] = []
-    if logo_url and logo_url.strip() and logo_url.strip().lower() not in ("none", "null"):
-        candidates.append(logo_url.strip())
+    if isinstance(logo_url, str):
+        clean_logo = logo_url.strip()
+        if clean_logo and clean_logo.lower() not in ("none", "null", "nan"):
+            candidates.append(clean_logo)
     candidates.extend(
         [
             f"https://financialmodelingprep.com/image-stock/{clean_fmp}.png",
             f"https://static2.finnhub.io/file/publicdatany/finnhubimage/stock_logo/{clean_sym}.png",
         ]
     )
-
     unique_urls: list[str] = []
     for u in candidates:
         if u not in unique_urls:
