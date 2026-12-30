@@ -454,6 +454,20 @@ def sync_single_new_stock(raw_symbol: str, force_refresh: bool = False) -> tuple
         if attempt == 1:
             time.sleep(2.5)
 
+    if df is None or df.empty:
+        return False, "error", f"לא נמצאו נתוני מסחר עבור {sym} (ייתכן שהסימול שגוי או ש-Yahoo עמוס כרגע)."
+
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"]).sort_index()
+    df.index = pd.to_datetime(df.index).tz_localize(None)
+    closes = df["Close"].astype(float)
+    highs = df["High"].astype(float)
+    lows = df["Low"].astype(float)
+    vols = df["Volume"].astype(float)
+
+    price = _clean_num(tv_row.get("close"), 2) or _clean_num(closes.iloc[-1], 2)
+    if not price or price <= 0:
+        return False, "error", f"מחיר לא תקין עבור {sym}"
+
     # 4. BackOffice profile & Gemini AI enrichment
     existing_prof_resp = sb.table("company_profiles").select("*").eq("symbol", sym).execute()
     existing_prof = existing_prof_resp.data[0] if existing_prof_resp.data else {}
