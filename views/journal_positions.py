@@ -533,11 +533,17 @@ def inject_positions_css() -> None:
             justify-content: space-between;
             min-height: 86px;
         }}
+        /* Align dialog card labels & panel titles with native dialog header font */
+        div[data-testid="stDialog"] .c82-stat-lbl,
+        div[data-testid="stDialog"] .c82-panel-title {{
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+        }}
         .c82-stat-lbl {{
-            font-size: 0.78rem;
-            font-weight: 600;
-            color: #94A3B8;
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: #E2E8F0;
             margin-bottom: 6px;
+            line-height: 1.25;
         }}
         .c82-stat-val {{
             font-size: 1.18rem;
@@ -565,12 +571,14 @@ def inject_positions_css() -> None:
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
             margin-bottom: 14px;
             direction: rtl;
         }}
         .c82-panel-title {{
-            font-size: 1.06rem;
-            font-weight: 800;
+            font-size: 1.08rem;
+            font-weight: 700;
             color: #F8FAFC;
             display: flex;
             align-items: center;
@@ -1413,7 +1421,7 @@ def open_trade_deep_dive_modal(
             <div class="c82-two-col">
                 <div class="c82-panel" style="margin-bottom:0;">
                     <div class="c82-panel-hdr">
-                        <span class="c82-panel-title" style="font-size:0.98rem;">רמות תמיכה והתנגדות קרובות בכניסה (S1 / R1)</span>
+                        <span class="c82-panel-title">רמות תמיכה והתנגדות קרובות בכניסה (S1 / R1)</span>
                     </div>
                     <div class="c82-sr-row">
                         <span class="c82-sr-lbl">טווח יומי 1 (Daily S1/R1):</span>
@@ -1431,8 +1439,8 @@ def open_trade_deep_dive_modal(
 
                 <div class="c82-panel" style="margin-bottom:0;">
                     <div class="c82-panel-hdr">
-                        <span class="c82-panel-title" style="font-size:0.98rem;">תגיות תצורה טכנית (Technical Setup Tags)</span>
-                        <span style="background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); color:#38BDF8; padding:2px 10px; border-radius:8px; font-size:0.76rem; font-weight:800;">
+                        <span class="c82-panel-title">תגיות תצורה טכנית (Technical Setup Tags)</span>
+                        <span style="background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); color:#38BDF8; padding:2px 10px; border-radius:8px; font-size:0.76rem; font-weight:800; white-space:nowrap; flex-shrink:0;">
                             Setup: {html.escape(cur_setup)}
                         </span>
                     </div>
