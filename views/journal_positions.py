@@ -533,9 +533,12 @@ def inject_positions_css() -> None:
             justify-content: space-between;
             min-height: 86px;
         }}
-        /* Align dialog card labels & panel titles with native dialog header font */
+        /* Align dialog card labels, panel titles, tag boxes & journal titles with native dialog header font */
         div[data-testid="stDialog"] .c82-stat-lbl,
-        div[data-testid="stDialog"] .c82-panel-title {{
+        div[data-testid="stDialog"] .c82-panel-title,
+        div[data-testid="stDialog"] .c82-tag-lbl,
+        div[data-testid="stDialog"] .c82-tag-val,
+        div[data-testid="stDialog"] .c82-j-title {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
         }}
         .c82-stat-lbl {{
@@ -706,14 +709,17 @@ def inject_positions_css() -> None:
             text-align: right;
         }}
         .c82-tag-lbl {{
-            font-size: 0.74rem;
-            color: #64748B;
-            margin-bottom: 4px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: #94A3B8;
+            margin-bottom: 5px;
+            line-height: 1.3;
         }}
         .c82-tag-val {{
-            font-size: 0.9rem;
-            font-weight: 800;
+            font-size: 0.92rem;
+            font-weight: 700;
             color: #F8FAFC;
+            line-height: 1.35;
         }}
 
         /* Bottom Journal 3-Column Cards */
@@ -732,10 +738,11 @@ def inject_positions_css() -> None:
             text-align: right;
         }}
         .c82-j-title {{
-            font-size: 0.84rem;
-            font-weight: 800;
-            color: #CBD5E1;
+            font-size: 0.9rem;
+            font-weight: 700;
+            color: #E2E8F0;
             margin-bottom: 8px;
+            line-height: 1.3;
         }}
         .c82-j-body {{
             font-size: 0.85rem;
