@@ -806,7 +806,11 @@ def render_cards_grid(df_filtered: pd.DataFrame) -> None:
         cols = st.columns(cols_per_row)
         for col_idx, (_, r) in enumerate(row_chunk.iterrows()):
             sym = str(r["symbol"])
-            comp_name = html.escape(str(r.get("company_name") or sym))
+            raw_name = r.get("company_name")
+            clean_name = str(raw_name).strip() if pd.notna(raw_name) else ""
+            comp_name = html.escape(
+                clean_name if clean_name and clean_name.lower() not in ("nan", "none", "null") else sym
+            )
             logo_html = render_logo_html(sym, r.get("logo_url"), size=36)
 
             price_val = r.get("display_price")
